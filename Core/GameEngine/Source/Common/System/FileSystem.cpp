@@ -158,9 +158,9 @@ static bool gxIsAIOverrideScriptPath(const char* filename)
 		|| path == "data/ini/scripts.ini";
 }
 
-static FileInstance gxAIOverrideArchiveCount(const char* filename)
+static FileInstance gxAIOverrideArchiveCount(const char* filename, bool isOverrideScript)
 {
-	return gxIsAIOverrideScriptPath(filename) && TheArchiveFileSystem != nullptr
+	return isOverrideScript && TheArchiveFileSystem != nullptr
 		? TheArchiveFileSystem->getFileCount(filename) : 0;
 }
 
@@ -168,9 +168,9 @@ static FileInstance gxAIOverrideArchiveCount(const char* filename)
 // may ship PC-style loose AI scripts beside their BIGs. Root loose scripts are
 // not necessarily the active mod's scripts. Resolve ONLY exact known AI paths
 // within the selected mod directory, without remapping arbitrary assets.
-static std::string gxModLooseAIScriptPath(const char* filename)
+static std::string gxModLooseAIScriptPath(const char* filename, bool isOverrideScript)
 {
-	if (!gxIsAIOverrideScriptPath(filename) || TheGlobalData == nullptr ||
+	if (!isOverrideScript || TheGlobalData == nullptr ||
 		TheGlobalData->m_modDir.isEmpty())
 		return std::string();
 	std::string root(TheGlobalData->m_modDir.str());
@@ -222,7 +222,8 @@ static Bool gxTraceAssetProbe(const char* filename, FileInstance instance, Bool 
 {
 	if (gxShouldTraceAsset(filename))
 	{
-		const std::string modLoosePath = gxModLooseAIScriptPath(filename);
+		const bool isOverrideScript = gxIsAIOverrideScriptPath(filename);
+		const std::string modLoosePath = gxModLooseAIScriptPath(filename, isOverrideScript);
 		const Bool modLoose = !modLoosePath.empty() && TheLocalFileSystem != nullptr
 			&& TheLocalFileSystem->doesFileExist(modLoosePath.c_str());
 		if (modLoose && instance == 0)
@@ -234,7 +235,7 @@ static Bool gxTraceAssetProbe(const char* filename, FileInstance instance, Bool 
 		if (modLoose)
 			--instance;
 		const Bool loose = TheLocalFileSystem != nullptr && TheLocalFileSystem->doesFileExist(filename);
-		const FileInstance scriptCopies = gxAIOverrideArchiveCount(filename);
+		const FileInstance scriptCopies = gxAIOverrideArchiveCount(filename, isOverrideScript);
 		ArchiveFile* archive = scriptCopies > 0
 			? (instance < scriptCopies ? TheArchiveFileSystem->getArchiveFile(filename, instance) : nullptr)
 			: (TheArchiveFileSystem != nullptr && (!loose || instance != 0)
@@ -315,8 +316,9 @@ File*		FileSystem::openFile( const Char *filename, Int access, size_t bufferSize
 	// A selected mod's loose AI script precedes archived and root copies,
 	// matching a PC install with its mod files installed in the game root.
 	// This is strictly read-only and only for the exact AI script allowlist.
-	const std::string modLoosePath = (access & File::WRITE) == 0
-		? gxModLooseAIScriptPath(filename) : std::string();
+	// Classify each asset path once, including the common non-script case.
+	const bool isOverrideScript = (access & File::WRITE) == 0 && gxIsAIOverrideScriptPath(filename);
+	const std::string modLoosePath = gxModLooseAIScriptPath(filename, isOverrideScript);
 	if (!modLoosePath.empty() && TheLocalFileSystem != nullptr &&
 		TheLocalFileSystem->doesFileExist(modLoosePath.c_str()))
 	{
@@ -330,7 +332,7 @@ File*		FileSystem::openFile( const Char *filename, Int access, size_t bufferSize
 		}
 		--instance;
 	}
-	const FileInstance scriptCopies = (access & File::WRITE) == 0 ? gxAIOverrideArchiveCount(filename) : 0;
+	const FileInstance scriptCopies = gxAIOverrideArchiveCount(filename, isOverrideScript);
 	if (scriptCopies > 0 && instance < scriptCopies)
 	{
 		// Use the already-reconciled BIG tree, keeping standalone mod priority.
@@ -388,7 +390,7 @@ File*		FileSystem::openFile( const Char *filename, Int access, size_t bufferSize
 		// TheSuperHackers @todo Pass 'access' here?
 		file = TheArchiveFileSystem->openFile( filename, 0, instance );
 	}
-	if (gxIsAIOverrideScriptPath(filename) && (access & File::WRITE) == 0)
+	if (isOverrideScript)
 		fprintf(stderr, "[GX-AI-SCRIPT] path=%s instance=%u source=%s result=%s\n", filename,
 			(unsigned)requestedInstance,
 			sourceArchive != nullptr ? sourceArchive->getName().str() : (file != nullptr ? "<loose>" : "<none>"),
@@ -428,7 +430,8 @@ Bool FileSystem::doesFileExist(const Char *filename, FileInstance instance) cons
 	}
 #endif
 
-	const std::string modLoosePath = gxModLooseAIScriptPath(filename);
+	const bool isOverrideScript = gxIsAIOverrideScriptPath(filename);
+	const std::string modLoosePath = gxModLooseAIScriptPath(filename, isOverrideScript);
 	if (!modLoosePath.empty() && TheLocalFileSystem != nullptr &&
 		TheLocalFileSystem->doesFileExist(modLoosePath.c_str()))
 	{
@@ -437,7 +440,7 @@ Bool FileSystem::doesFileExist(const Char *filename, FileInstance instance) cons
 		--instance;
 	}
 
-	const FileInstance scriptCopies = gxAIOverrideArchiveCount(filename);
+	const FileInstance scriptCopies = gxAIOverrideArchiveCount(filename, isOverrideScript);
 	if (scriptCopies > 0 && instance < scriptCopies)
 	{
 #if ENABLE_FILESYSTEM_EXISTENCE_CACHE
@@ -516,7 +519,8 @@ Bool FileSystem::getFileInfo(const AsciiString& filename, FileInfo *fileInfo, Fi
 	memset(fileInfo, 0, sizeof(*fileInfo));
 
 	// Keep metadata FileInstance ordering consistent with openFile().
-	const std::string modLoosePath = gxModLooseAIScriptPath(filename.str());
+	const bool isOverrideScript = gxIsAIOverrideScriptPath(filename.str());
+	const std::string modLoosePath = gxModLooseAIScriptPath(filename.str(), isOverrideScript);
 	if (!modLoosePath.empty() && TheLocalFileSystem != nullptr &&
 		TheLocalFileSystem->doesFileExist(modLoosePath.c_str()))
 	{
@@ -525,7 +529,7 @@ Bool FileSystem::getFileInfo(const AsciiString& filename, FileInfo *fileInfo, Fi
 		--instance;
 	}
 
-	const FileInstance scriptCopies = gxAIOverrideArchiveCount(filename.str());
+	const FileInstance scriptCopies = gxAIOverrideArchiveCount(filename.str(), isOverrideScript);
 	if (scriptCopies > 0 && instance < scriptCopies)
 		return TheArchiveFileSystem->getFileInfo(filename, fileInfo, instance);
 	if (scriptCopies > 0)
