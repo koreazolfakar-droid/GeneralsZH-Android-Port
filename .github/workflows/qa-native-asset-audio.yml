@@ -254,3 +254,122 @@ jobs:
           name: engine-incremental-report
           path: baseline-report/
           retention-days: 90
+
+  # Trusted merged source only. PR builds never access signing secrets.
+  publish-verified-engine:
+    needs: engine-incremental
+    if: ${{ github.event_name == 'push' && github.ref == 'refs/heads/dev/mobile-v4' && github.repository == 'koreazolfakar-droid/GeneralsZH-Android-Port' && needs.engine-incremental.result == 'success' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    permissions:
+      contents: write
+      actions: read
+    concurrency:
+      group: own-engine-update-publish
+      cancel-in-progress: false
+    env:
+      GH_TOKEN: ${{ github.token }}
+      SOURCE: ${{ github.sha }}
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 0
+          filter: blob:none
+          persist-credentials: false
+      - name: Validate trusted branch and existing signed channel
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$SOURCE"
+          test "$(gh api "repos/$GITHUB_REPOSITORY/branches/dev/mobile-v4" --jq .commit.sha)" = "$SOURCE"
+          mkdir -p prior
+          for file in manifest.json manifest.json.sig; do
+            gh api "repos/$GITHUB_REPOSITORY/contents/$file?ref=updates" --jq .content | base64 --decode > "prior/$file"
+          done
+          python3 - <<'PY'
+          import importlib.util,os,subprocess
+          spec=importlib.util.spec_from_file_location('artifacts','scripts/update/update-artifacts.py')
+          a=importlib.util.module_from_spec(spec);spec.loader.exec_module(a)
+          p=a.verify_manifest('prior','android/app/src/main/assets/update-public.pem')
+          assert set(p['engine']['files'])=={'libmain.so','libmain60.so'}
+          subprocess.run(['git','merge-base','--is-ancestor',p['engine']['source_commit'],os.environ['SOURCE']],check=True)
+          seq=int(subprocess.check_output(['git','rev-list','--count',os.environ['SOURCE']],text=True))
+          assert seq>p['engine']['seq'], 'Engine sequence must strictly increase'
+          with open(os.environ['GITHUB_ENV'],'a') as f:
+              f.write(f"NEXT_SERIAL={p['serial']+1}\nNEXT_SEQ={seq}\n")
+          PY
+      - uses: actions/download-artifact@v5
+        with:
+          name: engine-incremental-report
+          path: engine-build
+      - name: Retrieve exact existing bootstrap APK solely for fingerprint checks
+        run: |
+          set -euo pipefail
+          mkdir -p bootstrap-baseline
+          gh release download bootstrap-1.4.3-engine3333 --repo "$GITHUB_REPOSITORY" --pattern 'GeneralsZH-Bootstrap-1.4.3-Engine3333-debug.apk' --dir bootstrap-baseline
+          echo 'd6eb3862e5b87672488b4cabc39414d99871a29651f045fc8be2f61747234125  bootstrap-baseline/GeneralsZH-Bootstrap-1.4.3-Engine3333-debug.apk' | sha256sum -c -
+      - name: Require full regression and dual native build provenance
+        run: |
+          set -euo pipefail
+          python3 scripts/update/prepare-engine-run.py \
+            --report-dir engine-build \
+            --baseline-apk bootstrap-baseline/GeneralsZH-Bootstrap-1.4.3-Engine3333-debug.apk \
+            --expected-source "$SOURCE" --out prepared-update --serial "$NEXT_SERIAL" \
+            --note 'Verified native engine-only OTA from dev/mobile-v4. Host regressions and dual AArch64 builds required; physical device performance, saves/replay and multiplayer remain unverified. No APK distribution.'
+          python3 - <<'PY'
+          import json,os
+          r=json.load(open('engine-build/result.json'))
+          m=json.load(open('prepared-update/manifest.json'))
+          seq=int(os.environ['NEXT_SEQ'])
+          assert r['build']=='PASS' and r['source_head']==os.environ['SOURCE']
+          assert r['dependency_compatibility']=='PASS' and r['new_apk_required'] is False
+          assert r['resolved_engine_sequence']==seq and set(r['variants'])=={'30','60'}
+          assert all(v['source_sha']==os.environ['SOURCE'] and v['engine_sequence']==seq for v in r['variants'].values())
+          assert m['serial']==int(os.environ['NEXT_SERIAL']) and m['engine']['seq']==seq
+          assert m['engine']['source_commit']==os.environ['SOURCE']
+          assert set(m['engine']['files'])=={'libmain.so','libmain60.so'}
+          PY
+          gh api "repos/$GITHUB_REPOSITORY/contents/manifest.json?ref=updates" --jq .content | base64 --decode > "$RUNNER_TEMP/current.json"
+          cmp prior/manifest.json "$RUNNER_TEMP/current.json"
+          test "$(gh api "repos/$GITHUB_REPOSITORY/branches/dev/mobile-v4" --jq .commit.sha)" = "$SOURCE"
+      - name: Sign with existing pinned OTA identity
+        env:
+          UPDATE_SIGNING_KEY: ${{ secrets.UPDATE_SIGNING_KEY }}
+        run: bash scripts/update/sign-manifest.sh prepared-update
+      - name: Publish signed engine only, preserving earlier payloads
+        run: |
+          set -euo pipefail
+          test "$(gh api "repos/$GITHUB_REPOSITORY/branches/dev/mobile-v4" --jq .commit.sha)" = "$SOURCE"
+          gh auth setup-git --hostname github.com
+          bash scripts/update/push-updates-branch.sh prepared-update
+      - name: Verify live signed manifest and both engine downloads
+        run: |
+          set -euo pipefail
+          mkdir -p published-check
+          for file in manifest.json manifest.json.sig; do
+            gh api "repos/$GITHUB_REPOSITORY/contents/$file?ref=updates" --jq .content | base64 --decode > "published-check/$file"
+          done
+          python3 - <<'PY'
+          import gzip,hashlib,importlib.util,os,time,urllib.request
+          spec=importlib.util.spec_from_file_location('artifacts','scripts/update/update-artifacts.py')
+          a=importlib.util.module_from_spec(spec);spec.loader.exec_module(a)
+          m=a.verify_manifest('published-check','android/app/src/main/assets/update-public.pem')
+          seq=int(os.environ['NEXT_SEQ'])
+          assert m['serial']==int(os.environ['NEXT_SERIAL']) and m['engine']['seq']==seq
+          assert m['engine']['source_commit']==os.environ['SOURCE']
+          assert set(m['engine']['files'])=={'libmain.so','libmain60.so'}
+          for name,row in m['engine']['files'].items():
+              for attempt in range(10):
+                  try:
+                      with urllib.request.urlopen(row['url'],timeout=90) as response:
+                          data=gzip.decompress(response.read())
+                      assert len(data)==row['size'] and hashlib.sha256(data).hexdigest()==row['sha256']
+                      a.native_stamp(data,os.environ['SOURCE'],seq)
+                      break
+                  except Exception:
+                      if attempt==9: raise
+                      time.sleep(8)
+              print('PASS: verified live engine payload',name)
+          with open(os.environ['GITHUB_STEP_SUMMARY'],'a') as f:
+              f.write(f"### SIGNED ENGINE-ONLY OTA VERIFIED\nEngine {seq}; serial {m['serial']}\n")
+          PY
