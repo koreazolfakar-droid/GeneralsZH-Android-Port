@@ -22,11 +22,12 @@
 // GeneralsX @build BenderAI 12/02/2026 Platform-specific high-resolution timing
 #ifndef _WIN32
 #include <time.h>    // clock_gettime, nanosleep
-#include <unistd.h>  // usleep (fallback)
+#include <errno.h>   // EINTR
 #endif
 
 FrameRateLimit::FrameRateLimit()
 {
+	m_period = 0;
 #ifdef _WIN32
 	LARGE_INTEGER freq;
 	LARGE_INTEGER start;
@@ -50,105 +51,86 @@ Real FrameRateLimit::wait(UnsignedInt maxFps)
 {
 	PROFILER_SECTION;
 
-	// GeneralsX @bugfix BenderAI 24/10/2026 Use a fixed frame deadline so late frames do not drift and pile up into visible stutter on Linux/Android.
-	if (maxFps == 0 || maxFps > 1000000)
+	// Keep the same monotonic time base for both elapsed time and deadlines.
+	const auto readClock = []() -> Int64
 	{
-		// Uncapped or invalid: just return elapsed time without limiting.
 #ifdef _WIN32
 		LARGE_INTEGER tick;
 		QueryPerformanceCounter(&tick);
-		const Int64 now = tick.QuadPart;
-		const double elapsedSeconds = static_cast<double>(now - m_start) / static_cast<double>(m_freq);
-		m_start = now;
-		m_deadline = now;
-		return static_cast<Real>(elapsedSeconds);
+		return tick.QuadPart;
 #else
 		struct timespec tick;
 		clock_gettime(CLOCK_MONOTONIC, &tick);
-		const Int64 now = static_cast<Int64>(tick.tv_sec) * 1000000000 + tick.tv_nsec;
-		const double elapsedSeconds = static_cast<double>(now - m_start) / static_cast<double>(m_freq);
+		return static_cast<Int64>(tick.tv_sec) * 1000000000LL + tick.tv_nsec;
+#endif
+	};
+
+	Int64 now = readClock();
+	// UncappedFpsValue itself is a sentinel, not a one-microsecond target.
+	if (maxFps == 0 || maxFps >= RenderFpsPreset::UncappedFpsValue)
+	{
+		const Int64 elapsed = now - m_start;
 		m_start = now;
 		m_deadline = now;
-		return static_cast<Real>(elapsedSeconds);
-#endif
+		m_period = 0;
+		return static_cast<Real>(elapsed) / static_cast<Real>(m_freq);
 	}
 
+	const Int64 rawPeriod = m_freq / maxFps;
+	const Int64 period = rawPeriod > 0 ? rawPeriod : 1;
+	if (m_period != period)
+	{
+		// Re-anchor on rate changes, not on every late frame.
+		m_period = period;
+		m_deadline = m_start + period;
+	}
+
+	// A late frame must be presented immediately. Waiting another full
+	// period here compounds CPU/GPU stalls and can halve effective FPS.
+	if (now < m_deadline)
+	{
 #ifdef _WIN32
-	LARGE_INTEGER tick;
-	QueryPerformanceCounter(&tick);
-	Int64 now = tick.QuadPart;
-	if (m_deadline == 0)
-	{
-		m_deadline = now;
-	}
-
-	const Int64 period = static_cast<Int64>(static_cast<double>(m_freq) / maxFps);
-	if (m_deadline <= now)
-	{
-		m_deadline = now + period;
-	}
-
-	const Int64 waitTicks = m_deadline - now;
-	if (waitTicks > 0)
-	{
-		const double sleepSeconds = static_cast<double>(waitTicks) / static_cast<double>(m_freq);
-		const DWORD waitMs = static_cast<DWORD>(sleepSeconds * 1000.0);
+		const Int64 remaining = m_deadline - now;
+		const DWORD waitMs = static_cast<DWORD>(
+			static_cast<double>(remaining) * 1000.0 / static_cast<double>(m_freq));
 		if (waitMs > 0)
 		{
 			Sleep(waitMs);
 		}
-		while (true)
+		do
 		{
-			QueryPerformanceCounter(&tick);
-			now = tick.QuadPart;
-			if (now >= m_deadline)
+			now = readClock();
+		}
+		while (now < m_deadline);
+#else
+		// Retry interrupted sleeps against the original deadline; do not
+		// burn a CPU core spinning during scheduler interruptions.
+		while (now < m_deadline)
+		{
+			const Int64 remaining = m_deadline - now;
+			struct timespec sleepTime;
+			sleepTime.tv_sec = static_cast<time_t>(remaining / 1000000000LL);
+			sleepTime.tv_nsec = static_cast<long>(remaining % 1000000000LL);
+			const int result = nanosleep(&sleepTime, nullptr);
+			const int sleepError = errno;
+			now = readClock();
+			if (result != 0 && sleepError != EINTR)
 			{
 				break;
 			}
 		}
-	}
-
-	const Int64 elapsed = now - m_start;
-	m_start = now;
-	m_deadline += period;
-	return static_cast<Real>(elapsed) / static_cast<Real>(m_freq);
-#else
-	struct timespec tick;
-	clock_gettime(CLOCK_MONOTONIC, &tick);
-	Int64 now = static_cast<Int64>(tick.tv_sec) * 1000000000 + tick.tv_nsec;
-	if (m_deadline == 0)
-	{
-		m_deadline = now;
-	}
-
-	const Int64 period = static_cast<Int64>(1000000000.0 / maxFps);
-	if (m_deadline <= now)
-	{
-		m_deadline = now + period;
-	}
-
-	const Int64 waitNanos = m_deadline - now;
-	if (waitNanos > 0)
-	{
-		struct timespec sleepTime;
-		sleepTime.tv_sec = static_cast<time_t>(waitNanos / 1000000000LL);
-		sleepTime.tv_nsec = static_cast<long>(waitNanos % 1000000000LL);
-		nanosleep(&sleepTime, nullptr);
-		clock_gettime(CLOCK_MONOTONIC, &tick);
-		now = static_cast<Int64>(tick.tv_sec) * 1000000000 + tick.tv_nsec;
-	}
-
-	while (now < m_deadline)
-	{
-		clock_gettime(CLOCK_MONOTONIC, &tick);
-		now = static_cast<Int64>(tick.tv_sec) * 1000000000 + tick.tv_nsec;
-	}
-
-	const Int64 elapsed = now - m_start;
-	m_start = now;
-	m_deadline += period;
-	return static_cast<Real>(elapsed) / static_cast<Real>(m_freq);
 #endif
+	}
+
+	const Int64 elapsed = now - m_start;
+	m_start = now;
+	// Skip missed slots without a catch-up loop; the next target is on
+	// the existing cadence and strictly after the actual wake time.
+	if (now >= m_deadline)
+	{
+		m_deadline += ((now - m_deadline) / period + 1) * period;
+	}
+	return static_cast<Real>(elapsed) / static_cast<Real>(m_freq);
 }
 
 const UnsignedInt RenderFpsPreset::s_fpsValues[] = {
