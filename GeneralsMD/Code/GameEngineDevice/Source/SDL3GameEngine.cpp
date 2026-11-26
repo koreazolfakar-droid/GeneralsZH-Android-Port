@@ -110,14 +110,37 @@ static void gxRequestSurfaceFrameRate(SDL_Window *window)
 		return;
 
 	const Int fps = TheFramePacer->getActualFramesPerSecondLimit();
-	if (nativeWindow == s_lastWindow && fps == s_lastFps)
+	const SDL_DisplayID display = SDL_GetDisplayForWindow(window);
+	static SDL_DisplayID s_lastDisplay = 0;
+	if (nativeWindow == s_lastWindow && fps == s_lastFps && display == s_lastDisplay)
 		return;
+
+	// Only query supported modes on a changed window, display or FPS setting.
+	// A synthetic 480 Hz request in unlimited mode is not a real panel mode.
+	float highest = 0.0f;
+	if (display != 0)
+	{
+		int count = 0;
+		SDL_DisplayMode **modes = SDL_GetFullscreenDisplayModes(display, &count);
+		if (modes != nullptr)
+		{
+			for (int i = 0; i < count; ++i)
+				if (modes[i] != nullptr && modes[i]->refresh_rate > highest)
+					highest = modes[i]->refresh_rate;
+			SDL_free(modes);
+		}
+		if (const SDL_DisplayMode *current = SDL_GetCurrentDisplayMode(display))
+			highest = std::max(highest, current->refresh_rate);
+	}
+	// If SDL cannot report a mode, zero clears the Android preference rather
+	// than inventing a refresh rate. Keep the 60 Hz touch-rate floor only
+	// when supported by the actual panel; cap explicit high FPS requests.
+	const float wanted = highest <= 0.0f ? 0.0f :
+		(fps <= 0 || fps >= 1000000 ? highest :
+			std::min(highest, static_cast<float>(std::max<Int>(fps, 60))));
 	s_lastWindow = nativeWindow;
 	s_lastFps = fps;
-
-	// Uncapped asks for the fastest mode; the system picks the closest one the screen has. Never
-	// below 60, so a 30 limit does not drop a variable-rate panel (and the touch rate) to 30 Hz.
-	const float wanted = (fps <= 0 || fps > 480) ? 480.0f : (float)std::max<Int>(fps, 60);
+	s_lastDisplay = display;
 	const int32_t rc = s_setFrameRate(nativeWindow, wanted, 0 /* ANATIVEWINDOW_FRAME_RATE_COMPATIBILITY_DEFAULT */);
 	fprintf(stderr, "[GX-REFRESH] surface frame rate %.0f requested for frame limit %d (rc=%d)\n", wanted, (int)fps, (int)rc);
 }
