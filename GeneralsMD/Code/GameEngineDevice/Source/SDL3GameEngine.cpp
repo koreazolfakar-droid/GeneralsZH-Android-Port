@@ -107,7 +107,11 @@ static void gxRequestSurfaceFrameRate(SDL_Window *window)
 	ANativeWindow *nativeWindow = (ANativeWindow *)SDL_GetPointerProperty(
 		SDL_GetWindowProperties(window), SDL_PROP_WINDOW_ANDROID_WINDOW_POINTER, nullptr);
 	if (nativeWindow == nullptr)
+	{
+		// The OS can later recycle the same native window pointer.
+		s_lastWindow = nullptr;
 		return;
+	}
 
 	const Int fps = TheFramePacer->getActualFramesPerSecondLimit();
 	const SDL_DisplayID display = SDL_GetDisplayForWindow(window);
