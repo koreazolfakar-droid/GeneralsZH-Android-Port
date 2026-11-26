@@ -7,6 +7,7 @@ on:
     branches: [dev/mobile-v4]
     paths:
       - 'Core/**'
+      - 'GeneralsMD/**'
       - 'scripts/qa/**'
       - '.github/engine-baseline/**'
       - '.github/workflows/qa-native-asset-audio.yml'
@@ -66,6 +67,11 @@ jobs:
           echo "sha=$sha" >> "$GITHUB_OUTPUT"
           echo "Resolved engine sequence: $(bash scripts/build/android/engine-build-number.sh "$PWD")"
           echo "key=engine-state-v3-${{ hashFiles('CMakePresets.json', 'cmake/**', 'vcpkg.json', 'vcpkg-lock.json', '.github/engine-baseline/config.json') }}" >> "$GITHUB_OUTPUT"
+      - name: Run frame pacing and SDL lifecycle regressions before native build
+        run: |
+          set -euo pipefail
+          python3 scripts/qa/test-frame-rate-limit.py
+          python3 scripts/qa/test-sdl3-render-lifecycle.py
       # This check is deliberately before any expensive cache/artifact restore.
       - name: Check volume-particle regression for incremental engine builds
         if: ${{ true }}
