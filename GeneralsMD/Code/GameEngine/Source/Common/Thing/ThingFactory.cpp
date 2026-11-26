@@ -366,7 +366,7 @@ Object *ThingFactory::newObject( const ThingTemplate *tmplate, Team *team, Objec
 		};
 		const double total = ms(gxInitialized - gxStart);
 		if (total >= 5.0)
-			std::fprintf(stderr, "[GX-PERF-OBJECT-CREATE] frame=%u id=%u template=%s wall=%.3fms constructAndDrawable=%.3f callbacks=%.3f partition=%.3f init=%.3f\\n",
+			std::fprintf(stderr, "[GX-PERF-OBJECT-CREATE] frame=%u id=%u template=%s wall=%.3fms constructAndDrawable=%.3f callbacks=%.3f partition=%.3f init=%.3f\n",
 				(unsigned)TheGameLogic->getFrame(), (unsigned)obj->getID(), tmplate->getName().str(), total,
 				ms(gxConstructed - gxStart), ms(gxCallbacks - gxConstructed),
 				ms(gxRegistered - gxCallbacks), ms(gxInitialized - gxRegistered));
