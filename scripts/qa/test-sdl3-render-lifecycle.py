@@ -25,12 +25,87 @@ def extract(source, signature):
     return source[start:end]
 
 
+
+def test_surface_refresh(source):
+    # Compile the actual refresh-request function, not a duplicate algorithm.
+    code = r'''
+#include <algorithm>
+#include <cassert>
+#include <cstdint>
+#include <cstdio>
+using Int = int;
+using SDL_DisplayID = unsigned;
+struct SDL_Window {};
+struct ANativeWindow {};
+struct SDL_DisplayMode { float refresh_rate; };
+struct RenderFpsPreset { enum { UncappedFpsValue = 1000000 }; };
+struct Pacer { Int fps=1000000; Int getActualFramesPerSecondLimit(){return fps;} };
+static Pacer pacer;
+static Pacer* TheFramePacer=&pacer;
+static SDL_Window window;
+static ANativeWindow native;
+static ANativeWindow* surface=&native;
+static SDL_DisplayID display=1;
+static SDL_DisplayMode low{60}, high{120}, slow{48};
+static SDL_DisplayMode* modes[]={&low,&high};
+static int count=2, calls=0, queries=0;
+static float requested=-1;
+static const SDL_DisplayMode* current=&low;
+static int RTLD_NOW=1, RTLD_NOLOAD=2, SDL_PROP_WINDOW_ANDROID_WINDOW_POINTER=0;
+static void* dlopen(const char*,int){return &native;}
+static int32_t setRate(ANativeWindow* w,float rate,int8_t compatibility){
+    assert(w==surface && compatibility==0);++calls;requested=rate;return 0;
+}
+static void* dlsym(void*,const char*){return reinterpret_cast<void*>(&setRate);}
+static int SDL_GetWindowProperties(SDL_Window*){return 0;}
+static void* SDL_GetPointerProperty(int,int,void*){return surface;}
+static SDL_DisplayID SDL_GetDisplayForWindow(SDL_Window*){return display;}
+static SDL_DisplayMode** SDL_GetFullscreenDisplayModes(SDL_DisplayID,int* n){
+    ++queries;*n=count;return count?modes:nullptr;
+}
+static const SDL_DisplayMode* SDL_GetCurrentDisplayMode(SDL_DisplayID){return current;}
+static void SDL_free(void*){}
+''' + extract(source, 'static void gxRequestSurfaceFrameRate(') + r'''
+int main(){
+    gxRequestSurfaceFrameRate(&window);
+    assert(calls==1 && queries==1 && requested==120);
+    for(int i=0;i<200;i++)gxRequestSurfaceFrameRate(&window);
+    assert(calls==1 && queries==1);
+    pacer.fps=30;gxRequestSurfaceFrameRate(&window);
+    assert(requested==60);
+    pacer.fps=90;gxRequestSurfaceFrameRate(&window);
+    assert(requested==90);
+    pacer.fps=480;gxRequestSurfaceFrameRate(&window);
+    assert(requested==120);
+    display=2;count=1;gxRequestSurfaceFrameRate(&window);
+    assert(requested==60);
+    display=3;count=0;current=&slow;gxRequestSurfaceFrameRate(&window);
+    assert(requested==48);
+    display=4;current=nullptr;gxRequestSurfaceFrameRate(&window);
+    assert(requested==0);
+    const int before=calls;
+    surface=nullptr;gxRequestSurfaceFrameRate(&window);
+    assert(calls==before);
+    surface=&native;gxRequestSurfaceFrameRate(&window);
+    assert(calls==before+1);
+    puts("PASS: Android refresh hints, unsupported modes, steady-state cache and recycled surface");
+}
+'''
+    with tempfile.TemporaryDirectory(prefix='gx-refresh-') as tmp:
+        cpp = Path(tmp) / 'test.cpp'
+        exe = Path(tmp) / 'test'
+        cpp.write_text(code)
+        subprocess.run([os.environ.get('CXX', 'c++'), '-std=c++17', '-O1',
+                        '-fsanitize=undefined', str(cpp), '-o', str(exe)], check=True)
+        subprocess.run([str(exe)], check=True)
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--source-ref')
     args = parser.parse_args()
     source = (subprocess.check_output(['git', 'show', args.source_ref + ':' + PATH], cwd=ROOT, text=True)
               if args.source_ref else (ROOT / PATH).read_text())
+    test_surface_refresh(source)
     watcher = extract(source, 'static bool SDLCALL mobileLifecycleWatcher(')
     gate = extract(source, 'static inline bool mobileShouldPauseRendering(')
     update = extract(source, 'void SDL3GameEngine::update(')
