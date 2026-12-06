@@ -31,6 +31,10 @@ public:
 private:
 	Int64 m_freq;
 	Int64 m_start;
+#if defined(__ANDROID__)
+	Int64 m_renderDeadline = 0;
+	UnsignedInt m_renderFps = 0;
+#endif
 };
 
 

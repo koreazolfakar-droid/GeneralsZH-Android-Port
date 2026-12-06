@@ -24,6 +24,21 @@
 #include <time.h>    // clock_gettime, nanosleep
 #include <unistd.h>  // usleep (fallback)
 #endif
+#if defined(__ANDROID__)
+#include <errno.h>
+
+namespace
+{
+	constexpr Int64 NanosecondsPerSecond = 1000000000;
+
+	Int64 monotonicNanoseconds()
+	{
+		timespec tick{};
+		clock_gettime(CLOCK_MONOTONIC, &tick);
+		return static_cast<Int64>(tick.tv_sec) * NanosecondsPerSecond + tick.tv_nsec;
+	}
+}
+#endif
 
 FrameRateLimit::FrameRateLimit()
 {
@@ -47,6 +62,44 @@ Real FrameRateLimit::wait(UnsignedInt maxFps)
 {
 	PROFILER_SECTION;
 
+#if defined(__ANDROID__)
+	// Keep the render cadence anchored to a monotonic clock instead of spending
+	// the last ~2 ms of every frame spinning. Do not change the simulation rate.
+	Int64 now = monotonicNanoseconds();
+	if (maxFps == 0 || maxFps >= RenderFpsPreset::UncappedFpsValue)
+	{
+		m_renderFps = 0;
+		m_renderDeadline = 0;
+	}
+	else
+	{
+		const Int64 period = NanosecondsPerSecond / maxFps;
+		if (maxFps != m_renderFps)
+		{
+			m_renderFps = maxFps;
+			m_renderDeadline = m_start + period;
+		}
+		if (now < m_renderDeadline)
+		{
+			const timespec deadline = {
+				static_cast<time_t>(m_renderDeadline / NanosecondsPerSecond),
+				static_cast<long>(m_renderDeadline % NanosecondsPerSecond)
+			};
+			// An interrupt must not extend the wait or wake the frame early.
+			while (clock_nanosleep(CLOCK_MONOTONIC, TIMER_ABSTIME, &deadline, nullptr) == EINTR)
+			{
+			}
+			now = monotonicNanoseconds();
+		}
+		// Rebase after a missed full interval (e.g. resume) rather than
+		// allowing a burst of catch-up frames or delaying an already-late frame.
+		m_renderDeadline = (now - m_renderDeadline >= period ? now : m_renderDeadline) + period;
+	}
+
+	const Int64 elapsed = now - m_start;
+	m_start = now;
+	return static_cast<Real>(static_cast<double>(elapsed) / m_freq);
+#else
 	// GeneralsX @bugfix BenderAI 11/05/2026 Validate FPS limit to prevent division by zero and underflow
 	// Skip limiting if maxFps is 0 or extremely high (uncapped mode)
 	if (maxFps == 0 || maxFps > 1000000)
@@ -121,6 +174,7 @@ Real FrameRateLimit::wait(UnsignedInt maxFps)
 
 	m_start = tickValue;
 	return static_cast<Real>(elapsedSeconds);
+#endif
 #endif
 }
 
