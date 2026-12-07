@@ -42,6 +42,29 @@ static int64_t oversleepNs = 0;
 static bool interruptNext = false;
 static int sleeps = 0;
 static int reads = 0;
+#ifdef __ANDROID__
+static int absoluteSleeps = 0;
+static int64_t interruptedDeadline = 0;
+extern "C" int gx_clock_nanosleep(clockid_t clock, int flags, const timespec *time, timespec *remain) {
+    assert(clock == CLOCK_MONOTONIC && flags == TIMER_ABSTIME && !remain);
+    ++absoluteSleeps;
+    ++sleeps;
+    const int64_t deadline = int64_t(time->tv_sec)*1000000000 + time->tv_nsec;
+    if (interruptNext) {
+        interruptNext = false;
+        interruptedDeadline = deadline;
+        nowNs += (deadline - nowNs) / 4;
+        return EINTR;
+    }
+    if (interruptedDeadline) {
+        assert(deadline == interruptedDeadline);
+        interruptedDeadline = 0;
+    }
+    assert(deadline > nowNs);
+    nowNs = deadline + oversleepNs;
+    return 0;
+}
+#endif
 extern "C" int gx_clock_gettime(clockid_t, timespec *out) noexcept {
     nowNs += 10000; // 10 us fake clock-read / spinning cost
     ++reads;
@@ -79,7 +102,14 @@ static void cadence(unsigned hz) {
     oversleepNs = 3000000; // wake late on every frame
     for (unsigned i = 0; i < hz; ++i) {
         nowNs += 1000000; // frame work
+#ifdef __ANDROID__
+        const int beforeReads = reads, beforeSleep = absoluteSleeps;
+#endif
         const float delta = pacer.wait(hz);
+#ifdef __ANDROID__
+        assert(absoluteSleeps == beforeSleep + 1);
+        assert(reads == beforeReads + 2); // No clock polling after waking.
+#endif
         assert(delta > 0.0f);
     }
     const double elapsed = (nowNs - start) / 1e9;
@@ -133,12 +163,13 @@ def main():
         (temp/'Common/GameCommon.h').write_text(TYPES)
         (temp/'PreRTS.h').write_text(TYPES)
         (temp/'test.cpp').write_text('#include <cstdlib>\n#include <initializer_list>\n'+HARNESS)
-        for platform in ('posix', 'win32'):
+        for platform in ('posix', 'win32', 'android'):
             exe = temp/platform
-            defines = ['-D_WIN32'] if platform == 'win32' else []
+            defines = ['-D_WIN32'] if platform == 'win32' else ['-D__ANDROID__'] if platform == 'android' else []
             subprocess.run([os.environ.get('CXX', 'c++'), '-std=c++17', '-O1', '-Wall', '-Wextra',
                             '-fsanitize=undefined', '-fno-omit-frame-pointer', *defines,
                             '-Dclock_gettime=gx_clock_gettime', '-Dnanosleep=gx_nanosleep',
+                            '-Dclock_nanosleep=gx_clock_nanosleep',
                             '-I', str(temp), '-I', str(ROOT/'Core/GameEngine/Include'),
                             str(ROOT/'Core/GameEngine/Source/Common/FrameRateLimit.cpp'),
                             str(temp/'test.cpp'), '-o', str(exe)], check=True)

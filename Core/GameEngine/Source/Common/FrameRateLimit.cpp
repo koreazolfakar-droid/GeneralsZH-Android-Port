@@ -76,6 +76,23 @@ Real FrameRateLimit::wait(UnsignedInt maxFps)
 	const double sleepSeconds = static_cast<double>(deadline - tick) / m_freq - 0.002;
 	if (sleepSeconds > 0.0)
 		Sleep(static_cast<DWORD>(sleepSeconds * 1000));
+#elif defined(__ANDROID__)
+	// Wait against the existing absolute deadline instead of polling the final
+	// fraction of each capped frame. Interrupted waits keep the same target.
+	if (tick < deadline)
+	{
+		const timespec target = {
+			static_cast<time_t>(deadline / m_freq),
+			static_cast<long>(deadline % m_freq)
+		};
+		int result;
+		do
+		{
+			result = clock_nanosleep(CLOCK_MONOTONIC, TIMER_ABSTIME, &target, nullptr);
+		}
+		while (result == EINTR);
+		tick = frameRateLimitTick();
+	}
 #else
 	// GeneralsX @performance Codex 04/11/2026 Leave only 0.2 ms to spin on
 	// high-resolution POSIX timers. Recompute after an interrupted sleep so a
@@ -94,8 +111,10 @@ Real FrameRateLimit::wait(UnsignedInt maxFps)
 	}
 #endif
 
+#if !defined(__ANDROID__)
 	while (tick < deadline)
 		tick = frameRateLimitTick();
+#endif
 
 	const Real elapsed = static_cast<Real>(static_cast<double>(tick - m_start) / m_freq);
 	m_start = tick;
