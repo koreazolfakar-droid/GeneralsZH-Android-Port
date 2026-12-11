@@ -1359,6 +1359,12 @@ int main(int argc, char* argv[])
 									char upscale[32] = {};
 									if (sscanf(value.c_str(), "%31s", upscale) == 1)
 										setenv("GX_UPSCALE", upscale, 1);
+								} else if (key == "GXDynamicResolution") {
+									// GeneralsX @performance Claude 11/12/2026 "off" keeps the scene at the
+									// player's fixed scale (gles_dynamic_resolution.h); on by default.
+									char dynres[16] = {};
+									if (sscanf(value.c_str(), "%15s", dynres) == 1)
+										setenv("GX_DYNRES", dynres, 1);
 								} else if (key == "GXUiScale") {
 									int uiScale = 0;
 									if (sscanf(value.c_str(), "%d", &uiScale) == 1 && uiScale > 0) {

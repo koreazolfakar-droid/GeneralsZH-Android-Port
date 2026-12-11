@@ -43,6 +43,7 @@
 #include <unordered_map>
 #include <vector>
 #include "gles_buffer_snapshot.h"
+#include "gles_dynamic_resolution.h"
 
 typedef struct SDL_Window SDL_Window;
 // Not "typedef void *SDL_GLContext" here: SDL3's real header (SDL_video.h)
@@ -247,6 +248,13 @@ public:
 	bool setVirtualBackbuffer(int w, int h, int renderW, int renderH, bool gsr);
 	bool upscaleSceneNow();
 private:
+	// The body of setVirtualBackbuffer: the player's configuration goes through the public entry,
+	// the dynamic resolution's own steps (updateDynamicResolution) come straight here.
+	bool applyVirtualBackbuffer(int w, int h, int renderW, int renderH, bool gsr);
+	// GeneralsX @performance Claude 11/12/2026 Called by present() once per presented frame, after
+	// the swap was queued: feeds the controller (gles_dynamic_resolution.h) and applies its step to
+	// the virtual backbuffer's render size. waitMs is how long present blocked on the render side.
+	void updateDynamicResolution(double frameMs, double waitMs, bool sceneSeen);
 	void stretchVirtualBackbuffer();
 	// After upscaleSceneNow() "the backbuffer" is the window itself until the frame is presented.
 	GLuint backbufferFBO() const { return (m_vbActive && !m_vbUpscaled && !m_vbBypass) ? m_vbFBO : 0; }
@@ -270,6 +278,20 @@ private:
 	int m_vbW = 0, m_vbH = 0;   // what the engine sees (its backbuffer)
 	int m_vbRW = 0, m_vbRH = 0; // what is rendered: the texture stretched at present
 	int m_winW = 0, m_winH = 0;
+	// GeneralsX @performance Claude 11/12/2026 Dynamic resolution (gles_dynamic_resolution.h). The
+	// player's own virtual backbuffer (none, or a launcher upscaler mode) is the ceiling; the
+	// controller only renders the scene smaller than that while the render side holds frames back.
+	// m_dynOwnsVb: the virtual backbuffer exists only because of a dynamic step (the player has
+	// none), so it is switched off again once the scene is back at full size.
+	gxrt::DynamicResolution m_dynRes;
+	bool m_dynEnabled = false;
+	bool m_dynConfigured = false;
+	bool m_dynOwnsVb = false;
+	bool m_dynGsr = true;
+	bool m_dynSceneSeen = false;
+	int m_dynUserW = 0, m_dynUserH = 0;   // the player's virtual backbuffer (0 = none)
+	int m_dynUserRW = 0, m_dynUserRH = 0; // ... and its render size
+	int64_t m_dynLastPresentNs = 0;
 	GLuint m_vbFBO = 0, m_vbTex = 0, m_vbDepth = 0;
 	D3DVIEWPORT8 m_vbFullVp = {};
 	GLuint m_presentPlainProg = 0, m_presentGsrProg = 0, m_presentVAO = 0;

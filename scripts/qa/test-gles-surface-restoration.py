@@ -119,7 +119,10 @@ class WebGLPipeline {public:
  unsigned m_lastProgram=7,m_lastArrayBuffer=8,m_lastBoundTex[2]={9,10};
  void resize(int,int);
  void setBackbufferSize(int,int);
- bool setVirtualBackbuffer(int,int,int,int,bool);
+ // The player's entry (gles_pipeline.cpp) only records the dynamic resolution's ceiling before
+ // applying; the allocation and binding behavior under test is applyVirtualBackbuffer's.
+ bool applyVirtualBackbuffer(int,int,int,int,bool);
+ bool setVirtualBackbuffer(int w,int h,int rw,int rh,bool gsr){return applyVirtualBackbuffer(w,h,rw,rh,gsr);}
  REFRESH_DECL
  void restoreSurface();
  void targetRect(const D3DVIEWPORT8&,GLint*,GLint*,GLsizei*,GLsizei*)const;
@@ -134,7 +137,7 @@ class WebGLPipeline {public:
     declaration = refresh.split('{', 1)[0].strip().replace('WebGLPipeline::', '') + ';'
     code = code.replace('REFRESH_DECL', declaration)
     code += extract(pipeline, 'static void argbToFloats(') + '\n'
-    for signature in ('const D3DVIEWPORT8 &WebGLPipeline::effectiveViewport(', 'void WebGLPipeline::clear(', 'void WebGLPipeline::resize(', 'void WebGLPipeline::setBackbufferSize(', 'bool WebGLPipeline::setVirtualBackbuffer(', 'void WebGLPipeline::restoreSurface(',
+    for signature in ('const D3DVIEWPORT8 &WebGLPipeline::effectiveViewport(', 'void WebGLPipeline::clear(', 'void WebGLPipeline::resize(', 'void WebGLPipeline::setBackbufferSize(', 'bool WebGLPipeline::applyVirtualBackbuffer(', 'void WebGLPipeline::restoreSurface(',
                       'void WebGLPipeline::targetRect(', 'void WebGLPipeline::stretchVirtualBackbuffer('):
         code += extract(pipeline, signature) + '\n'
     code += refresh + '\n'
