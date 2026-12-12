@@ -63,6 +63,9 @@
 #include <cstdlib>
 #include <cstring>
 #include <algorithm>
+#if defined(__ANDROID__)
+#include <jni.h>
+#endif
 
 #include "GameClient/LookAtXlat.h"
 #include "Common/AudioAffect.h"
@@ -287,6 +290,43 @@ static void serviceMobileSurfaceRestoration()
 	if (!s_appBackgrounded.load() && !s_appInactive.load() &&
 	    s_surfaceRestorePending.exchange(false) && !d3d8gles_restore_surface())
 		s_surfaceRestorePending.store(true);
+}
+
+// GeneralsX @bugfix Claude 12/12/2026 Leaving the game and coming back showed only part of
+// the screen: the navigation bar stayed up over the bottom of the battlefield and HUD.
+// The bars are hidden with BEHAVIOR_DEFAULT (android/patches/sdl-android-gesture-nav-back.patch,
+// which keeps the back gesture alive), and under that behaviour the touch that starts a Home
+// or Recents gesture reveals the bars for real -- the window's own requested state becomes
+// "visible". The patched onSystemUiVisibilityChange re-hides only while the window has focus,
+// deliberately: re-hiding mid-transition broke minimizing on some OEMs. So the reveal that
+// happens as the player leaves is never answered, and on return nothing asks again -- the
+// window keeps the state it requested last, bars showing, for the rest of the session.
+// Immersive mode was requested once, by SDL_WINDOW_FULLSCREEN at window creation
+// (SDL3Main.cpp); SDL never repeats it. Android's guidance is to request it again whenever
+// the window regains focus. This does, through SDLActivity.setWindowStyle(true): the same
+// call SDL made at startup, in every launcher APK, so the fix ships with the engine and the
+// window returns in exactly its startup state. A resulting surface size change is absorbed
+// by the drawable refresh above (handleWindowEvent).
+static void reassertImmersiveMode()
+{
+	JNIEnv *jni = static_cast<JNIEnv *>(SDL_GetAndroidJNIEnv());
+	jobject activity = static_cast<jobject>(SDL_GetAndroidActivity());
+	if (jni == nullptr || activity == nullptr)
+		return;
+	// setWindowStyle is static on SDLActivity; GetStaticMethodID finds it through the
+	// subclass, so no class lookup by name is needed from this thread.
+	jclass activityClass = jni->GetObjectClass(activity);
+	jmethodID setWindowStyle = jni->GetStaticMethodID(activityClass, "setWindowStyle", "(Z)V");
+	if (setWindowStyle != nullptr)
+		jni->CallStaticVoidMethod(activityClass, setWindowStyle, JNI_TRUE);
+	if (jni->ExceptionCheck()) {
+		jni->ExceptionClear();
+		fprintf(stderr, "[GX-LIFECYCLE] could not request immersive mode again\n");
+	} else if (setWindowStyle != nullptr) {
+		fprintf(stderr, "[GX-LIFECYCLE] immersive mode requested again at t=%ums\n", (unsigned)SDL_GetTicks());
+	}
+	jni->DeleteLocalRef(activityClass);
+	jni->DeleteLocalRef(activity);
 }
 #endif
 
@@ -2488,6 +2528,11 @@ void SDL3GameEngine::pollSDL3Events(void)
 					TheMouse->regainFocus();
 					TheMouse->refreshCursorCapture();
 				}
+#if defined(__ANDROID__)
+				// Every return of focus (another app, recents, the notification shade)
+				// can hand the window back with its system bars showing.
+				reassertImmersiveMode();
+#endif
 				break;
 
 			case SDL_EVENT_WINDOW_FOCUS_LOST:
