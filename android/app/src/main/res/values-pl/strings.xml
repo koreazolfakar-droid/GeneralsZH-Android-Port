@@ -314,6 +314,8 @@
     <string name="setup_updates_none">Wszystko jest aktualne.</string>
     <string name="setup_updates_engine_ready">Pobrano nowszy silnik (wersja %1$d). Zostanie użyty przy następnym uruchomieniu gry.</string>
     <string name="setup_updates_engine_needs_apk">Nowszy silnik (wersja %1$d) wymaga nowego APK. Pobierz je ze strony projektu.</string>
+    <string name="setup_updates_engine_disabled">Silnik (kompilacja %1$d) został wyłączony na tym urządzeniu po dwóch nieudanych uruchomieniach; używana jest wbudowana kompilacja %2$d. Dotknij „Sprawdź aktualizacje”, aby spróbować ponownie, i wyślij logi, jeśli znów się nie uda.</string>
+    <string name="setup_updates_engine_retry">Silnik (kompilacja %1$d) zostanie ponownie wypróbowany przy następnym uruchomieniu.</string>
     <string name="setup_updates_failed">Nie udało się sprawdzić: %1$s</string>
     <string name="setup_updates_not_published">Nie opublikowano jeszcze żadnych aktualizacji.</string>
     <string name="setup_updates_offline">Brak połączenia z internetem. Launcher i gra działają offline; aktualizacje zostaną sprawdzone następnym razem.</string>

@@ -127,6 +127,20 @@ assert 'cannot replace an activated engine with different bytes' in source
 assert 'remote_config.ini' in source and 'boot_pending' in source
 assert '/storage/emulated' not in source
 passed.append('source guards: isolated channel, legacy preference preserved, retained signed metadata and downgrade protection')
+# GeneralsX @bugfix Claude 12/12/2026 A switched-off engine must be reported and retryable, and
+# every updater decision must land in the update log the Logs screen shares (no logcat on a phone).
+assert 'r.engineDisabled = true' in source and 'r.engineRetried = true' in source
+assert 'seq == readInt(badEngineMarker(ctx))) {\n            return;' not in source
+assert source.count('logEvent(ctx, "boot: ') >= 2 and 'logEvent(ctx, "check: ' in source
+assert 'logEvent(ctx, "libraries: ' in source and 'UPDATE_LOG_MAX_BYTES' in source
+setup=(ROOT/'android/app/src/main/java/com/generalsx/zerohour/SetupActivity.java').read_text()
+assert 'R.string.setup_updates_engine_disabled' in setup and '}), userAsked);' in setup
+viewer=(ROOT/'android/app/src/main/java/com/generalsx/zerohour/LogViewerActivity.java').read_text()
+assert 'UpdateManager.updateLogFile(this)' in viewer
+for strings in sorted((ROOT/'android/app/src/main/res').glob('values*/strings.xml')):
+    text=strings.read_text()
+    assert 'name="setup_updates_engine_disabled"' in text and 'name="setup_updates_engine_retry"' in text, strings
+passed.append('switched-off engine reported and retryable; updater decisions kept in the shared update log')
 
 # Test the production APK parser on actual independently verified Engine 3333 bytes, if available.
 apk=ROOT.parent/'artifacts/engine-3277-merged/GeneralsZH-Engine3333-debug.apk'

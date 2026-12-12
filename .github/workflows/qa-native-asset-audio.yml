@@ -72,6 +72,8 @@ jobs:
         run: |
           set -euo pipefail
           python3 scripts/qa/test-volume-particle-equivalence.py
+      - name: Check GLES dynamic resolution controller
+        run: bash scripts/qa/test-gles-dynamic-resolution.sh
       # Look up all components first. Never mix a half-restored cache with an
       # artifact fallback that would overwrite populated build directories.
       - uses: actions/cache/restore@v5

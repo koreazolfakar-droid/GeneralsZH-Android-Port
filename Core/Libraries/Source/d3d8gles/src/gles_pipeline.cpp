@@ -2733,6 +2733,10 @@ inline double gxNowUs()
 {
 	return std::chrono::duration<double, std::micro>(std::chrono::steady_clock::now().time_since_epoch()).count();
 }
+inline int64_t gxMonotonicNs()
+{
+	return (int64_t)std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now().time_since_epoch()).count();
+}
 struct GxDrawTimer
 {
 	double start = gxNowUs();
@@ -2980,7 +2984,34 @@ void WebGLPipeline::targetRect(const D3DVIEWPORT8 &vp, GLint *x, GLint *y, GLsiz
 	*h = (GLsizei)(y1 - y0);
 }
 
+// GeneralsX @performance Claude 11/12/2026 The player's configuration (DX8Wrapper::Pillarbox_Setup at
+// every device setup): remembered as the dynamic resolution's ceiling, then applied as before.
 bool WebGLPipeline::setVirtualBackbuffer(int w, int h, int renderW, int renderH, bool gsr)
+{
+	const bool on = w > 0 && h > 0;
+	m_dynUserW = on ? w : 0;
+	m_dynUserH = on ? h : 0;
+	m_dynUserRW = on ? ((renderW <= 0 || renderH <= 0 || renderW > w || renderH > h) ? w : renderW) : 0;
+	m_dynUserRH = on ? ((renderW <= 0 || renderH <= 0 || renderW > w || renderH > h) ? h : renderH) : 0;
+	m_dynOwnsVb = false;
+	if (!m_dynConfigured) {
+		// On unless GXDynamicResolution = off in Options.ini (SDL3Main.cpp passes it as GX_DYNRES).
+		const char *dyn = getenv("GX_DYNRES");
+		m_dynEnabled = !(dyn && (strcmp(dyn, "off") == 0 || strcmp(dyn, "0") == 0 || strcmp(dyn, "no") == 0));
+		m_dynConfigured = true;
+		fprintf(stderr, "[d3d8gles] dynamic resolution: %s\n", m_dynEnabled ? "on (GXDynamicResolution = off in Options.ini turns it off)" : "off (GXDynamicResolution)");
+	}
+	if (on) {
+		m_dynGsr = gsr;
+	} else {
+		const char *upscaler = getenv("GX_UPSCALER");
+		m_dynGsr = !(upscaler && strcmp(upscaler, "bilinear") == 0);
+	}
+	m_dynRes.reset(on ? (int)((int64_t)m_dynUserRW * 100 / w) : 100);
+	return applyVirtualBackbuffer(w, h, renderW, renderH, gsr);
+}
+
+bool WebGLPipeline::applyVirtualBackbuffer(int w, int h, int renderW, int renderH, bool gsr)
 {
 	if (w <= 0 || h <= 0) {
 		if (m_vbActive) {
@@ -3108,7 +3139,12 @@ void WebGLPipeline::stretchVirtualBackbuffer()
 
 bool WebGLPipeline::upscaleSceneNow()
 {
-	if (!m_ctxReady || !m_vbActive || m_vbUpscaled)
+	if (!m_ctxReady)
+		return false;
+	// GeneralsX @performance Claude 11/12/2026 A scene this frame, for the dynamic resolution, whether
+	// or not a virtual backbuffer exists yet.
+	m_dynSceneSeen = true;
+	if (!m_vbActive || m_vbUpscaled)
 		return false;
 	// A scene in this frame: the next frames render it below the game's resolution again.
 	m_vbSceneSeen = true;
@@ -4704,8 +4740,85 @@ void WebGLPipeline::present()
 		}
 		if (s_gpuTimer.ok)
 			gxrt::post([] { s_gpuTimer.frameEnd(); });
+		// GeneralsX @performance Claude 11/12/2026 How long the engine's thread blocks here (on the
+		// render thread's previous frame, or on the swap itself without one) is the dynamic
+		// resolution's measure of render-side pressure; the interval between presents is the frame.
+		const int64_t handOffNs = gxMonotonicNs();
 		gxrt::present(m_window, swapInterval);
+		const int64_t presentedNs = gxMonotonicNs();
 		if (s_gpuTimer.ok)
 			gxrt::post([] { s_gpuTimer.frameBegin(); });
+		const double frameMs = m_dynLastPresentNs > 0 ? (presentedNs - m_dynLastPresentNs) / 1.0e6 : 0.0;
+		m_dynLastPresentNs = presentedNs;
+		const bool sceneSeen = m_dynSceneSeen;
+		m_dynSceneSeen = false;
+		if (frameMs > 0.0)
+			updateDynamicResolution(frameMs, (presentedNs - handOffNs) / 1.0e6, sceneSeen);
+	}
+}
+
+void WebGLPipeline::updateDynamicResolution(double frameMs, double waitMs, bool sceneSeen)
+{
+	if (!m_dynConfigured) {
+		// No device setup has described a virtual backbuffer yet: the player has none.
+		setVirtualBackbuffer(0, 0, 0, 0, false);
+	}
+	if (!m_dynEnabled)
+		return;
+
+	// Only the scene may change size, never the interface: that needs the scene upscaled before the
+	// interface draws (upscaleSceneNow), which needs the game's resolution to be the window's.
+	const int gameW = m_dynUserW > 0 ? m_dynUserW : m_fbWidth;
+	const int gameH = m_dynUserH > 0 ? m_dynUserH : m_fbHeight;
+	const bool eligible = gameW > 0 && gameH > 0 && gameW == m_winW && gameH == m_winH;
+	if (!eligible) {
+		if (m_dynRes.reduced() || m_dynOwnsVb) {
+			// The window changed under a dynamic step: back to exactly what the player configured.
+			if (m_dynUserW > 0)
+				applyVirtualBackbuffer(m_dynUserW, m_dynUserH, m_dynUserRW, m_dynUserRH, m_dynGsr);
+			else
+				applyVirtualBackbuffer(0, 0, 0, 0, false);
+			m_dynOwnsVb = false;
+			fprintf(stderr, "[d3d8gles] dynamic resolution: paused, game %dx%d is not the %dx%d window\n",
+				gameW, gameH, m_winW, m_winH);
+		}
+		m_dynRes.reset(m_dynRes.basePercent());
+		return;
+	}
+
+	if (!sceneSeen) {
+		m_dynRes.onSceneless(frameMs);
+		return;
+	}
+	const int before = m_dynRes.percent();
+	if (!m_dynRes.onFrame(frameMs, waitMs))
+		return;
+	const int percent = m_dynRes.percent();
+
+	bool ok;
+	if (!m_dynRes.reduced() && m_dynUserW <= 0) {
+		// Full size again and the player renders at the window's resolution: no virtual
+		// backbuffer at all, so a calm scene costs exactly what it did before.
+		applyVirtualBackbuffer(0, 0, 0, 0, false);
+		m_dynOwnsVb = false;
+		ok = true;
+	} else if (!m_dynRes.reduced()) {
+		ok = applyVirtualBackbuffer(m_dynUserW, m_dynUserH, m_dynUserRW, m_dynUserRH, m_dynGsr);
+	} else {
+		const int rw = (int)((int64_t)gameW * percent / 100) & ~1;
+		const int rh = (int)((int64_t)gameH * percent / 100) & ~1;
+		ok = applyVirtualBackbuffer(gameW, gameH, rw, rh, m_dynGsr);
+		if (ok && m_dynUserW <= 0)
+			m_dynOwnsVb = true;
+	}
+	fprintf(stderr, "[d3d8gles] dynamic resolution: scene %d%% -> %d%% of %dx%d (%s; frame %.1f ms, render wait %.1f ms)\n",
+		before, percent, gameW, gameH, m_dynRes.reason(), m_dynRes.lastFrameMs(), m_dynRes.lastWaitMs());
+	if (!ok) {
+		// The render target could not be made: stay on what the player configured, for good.
+		m_dynEnabled = false;
+		if (m_dynUserW > 0)
+			applyVirtualBackbuffer(m_dynUserW, m_dynUserH, m_dynUserRW, m_dynUserRH, m_dynGsr);
+		m_dynOwnsVb = false;
+		fprintf(stderr, "[d3d8gles] dynamic resolution: off, the scene's render target is unavailable\n");
 	}
 }

@@ -316,6 +316,8 @@
     <string name="setup_updates_none">Всё актуально.</string>
     <string name="setup_updates_engine_ready">Загружен новый движок (сборка %1$d). Он будет использован при следующем запуске игры.</string>
     <string name="setup_updates_engine_needs_apk">Новому движку (сборка %1$d) нужен новый APK. Скачайте его со страницы проекта.</string>
+    <string name="setup_updates_engine_disabled">Движок (сборка %1$d) отключён на этом устройстве после двух неудачных запусков; используется встроенная сборка %2$d. Нажмите «Проверить обновления», чтобы попробовать снова, и отправьте журналы, если он снова не запустится.</string>
+    <string name="setup_updates_engine_retry">Движок (сборка %1$d) будет снова опробован при следующем запуске.</string>
     <string name="setup_updates_failed">Не удалось проверить обновления: %1$s</string>
     <string name="setup_updates_not_published">Обновления ещё не публиковались.</string>
     <string name="setup_updates_offline">Нет подключения к интернету. Лаунчер и игра работают и без него; обновления проверятся в следующий раз.</string>

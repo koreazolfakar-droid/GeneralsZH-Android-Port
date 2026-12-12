@@ -334,6 +334,9 @@ public class GeneralsZHActivity extends SDLActivity {
                             continue;
                         } catch (UnsatisfiedLinkError e) {
                             Log.e(TAG, "updated engine " + seq + " failed to load; using the APK's", e);
+                            // GeneralsX @bugfix Claude 12/12/2026 Kept on the device (Logs screen).
+                            UpdateManager.logEvent(this, "boot: engine " + seq + " failed to load ("
+                                + e.getMessage() + "); the APK's engine runs instead");
                         }
                     }
                 }

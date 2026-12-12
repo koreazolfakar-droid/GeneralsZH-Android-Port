@@ -314,6 +314,8 @@
     <string name="setup_updates_none">كل شيء محدَّث.</string>
     <string name="setup_updates_engine_ready">تم تنزيل محرك أحدث (إصدار %1$d). سيُستخدم عند تشغيل اللعبة في المرة القادمة.</string>
     <string name="setup_updates_engine_needs_apk">المحرك الأحدث (إصدار %1$d) يحتاج إلى APK جديد. نزّله من صفحة المشروع.</string>
+    <string name="setup_updates_engine_disabled">أُوقف المحرك (إصدار %1$d) على هذا الجهاز بعد أن فشل تشغيله مرتين، ويُستخدم الإصدار المدمج %2$d. اضغط «البحث عن تحديثات» لتجربته مجددًا، وأرسل السجلات إن فشل ثانيةً.</string>
+    <string name="setup_updates_engine_retry">ستُعاد تجربة المحرك (إصدار %1$d) عند التشغيل التالي.</string>
     <string name="setup_updates_failed">تعذّر البحث عن تحديثات: %1$s</string>
     <string name="setup_updates_not_published">لم يُنشر أي تحديث بعد.</string>
     <string name="setup_updates_offline">لا يوجد اتصال بالإنترنت. يعمل المشغّل واللعبة دون اتصال، وسيتم البحث عن التحديثات في المرة القادمة.</string>
