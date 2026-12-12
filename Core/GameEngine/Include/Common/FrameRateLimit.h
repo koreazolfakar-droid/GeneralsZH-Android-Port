@@ -28,6 +28,14 @@ public:
 
 	Real wait(UnsignedInt maxFps);
 
+	// GeneralsX @performance Claude 12/12/2026 Called on every wait() before it sleeps, with how
+	// long the frame's work took since the previous wait() returned and the limiter's period
+	// (both in nanoseconds; the period is 0 without a limit). The platform layer feeds it to the
+	// OS's performance-hint service; this class stays platform-free. Timing only: no effect on
+	// what the frame does or on the logic.
+	typedef void (*WorkObserver)(long long workNs, long long periodNs);
+	static void setWorkObserver(WorkObserver observer);
+
 private:
 	Int64 m_freq;
 	Int64 m_start;

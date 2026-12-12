@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- GeneralsX @feature Claude 12/12/2026 Performance tab / power mode. -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="24dp"
+    android:height="24dp"
+    android:viewportWidth="24"
+    android:viewportHeight="24">
+    <path
+        android:fillColor="#FFFFFFFF"
+        android:pathData="M13.5 1.5 L4.5 13.5 H11 L9.5 22.5 L19.5 9.5 H13 L13.5 1.5 Z" />
+</vector>

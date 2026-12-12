@@ -96,7 +96,9 @@ if build_requested:
                  'test-verified-ndk-pch-cache.py',
                  'test-own-update-channel.py','test-android-validation-staging.py',
                  'test-engine-security.py','test-online-tls.py',
-                 'test-video-upload-performance.py','test-particle-removal.py']:
+                 'test-video-upload-performance.py','test-particle-removal.py',
+                 'test-android-resume-immersive.py','test-gles-perf-policy.py',
+                 'test-launcher-performance.py']:
         if not (root/'scripts/qa'/name).is_file():
             if name not in ('test-video-upload-performance.py','test-particle-removal.py'):
                 raise RuntimeError('Required source check missing: '+name)

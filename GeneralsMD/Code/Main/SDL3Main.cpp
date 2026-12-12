@@ -1365,6 +1365,12 @@ int main(int argc, char* argv[])
 									char dynres[16] = {};
 									if (sscanf(value.c_str(), "%15s", dynres) == 1)
 										setenv("GX_DYNRES", dynres, 1);
+								} else if (key == "GXPowerMode") {
+									// GeneralsX @performance Claude 12/12/2026 performance / balanced /
+									// battery, from the launcher's Performance page (gles_perf_policy.h).
+									char powerMode[16] = {};
+									if (sscanf(value.c_str(), "%15s", powerMode) == 1)
+										setenv("GX_POWER_MODE", powerMode, 1);
 								} else if (key == "GXUiScale") {
 									int uiScale = 0;
 									if (sscanf(value.c_str(), "%d", &uiScale) == 1 && uiScale > 0) {

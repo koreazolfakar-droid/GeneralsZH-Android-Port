@@ -109,3 +109,14 @@ extern "C" bool d3d8gles_ShouldUseANGLE();
 // Vsync off while the engine's frame-rate limit is above the display refresh rate (game speed
 // raised past what the screen shows); applied at the next present. See gles_pipeline.cpp.
 extern "C" void d3d8gles_SetPresentUncapped(bool uncapped);
+
+// GeneralsX @performance Claude 12/12/2026 Android thermal guard and ADPF performance hints
+// (src/gles_android_perf.cpp). Start once with the player's power mode ("performance",
+// "balanced" or "battery"; anything else is balanced). frame_work is called on the engine's thread
+// once a frame with the time its work took and the frame limiter's period (0 = no limit). The
+// scene ceiling (percent of the game's resolution) bounds the dynamic resolution. All of them work
+// on any backend and any Android version; what a device does not support is simply skipped.
+extern "C" void d3d8gles_perf_start(const char *powerMode);
+extern "C" void d3d8gles_perf_stop();
+extern "C" void d3d8gles_perf_frame_work(long long workNs, long long limiterPeriodNs);
+extern "C" int d3d8gles_perf_scene_ceiling();

@@ -63,7 +63,7 @@ on:
       engine_incremental_mode:
         type: choice
         description: "Verified engine state only: inspect, incremental build, or one-time legacy cache export. Never publishes."
-        options: [inspect, build, export-legacy, off]
+        options: [inspect, build, export-legacy, 'off']  # quoted: bare off is YAML boolean false
         default: inspect
       engine_backup_run:
         type: string

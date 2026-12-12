@@ -31,6 +31,9 @@
 #include "gles_thread.h"
 #include "../../../Include/GXProgramCacheWriter.h"
 
+// The thermal guard's scene ceiling (gles_android_perf.cpp, its own translation unit).
+extern "C" int d3d8gles_perf_scene_ceiling();
+
 // Set by d3d8gles_SetTwoSidedStencil() (defined further down, with the rest of the exported
 // engine hooks) and read by applyFixedState().
 static bool s_gxGlesReady = false;
@@ -4791,7 +4794,9 @@ void WebGLPipeline::updateDynamicResolution(double frameMs, double waitMs, bool 
 		return;
 	}
 	const int before = m_dynRes.percent();
-	if (!m_dynRes.onFrame(frameMs, waitMs))
+	// GeneralsX @performance Claude 12/12/2026 The thermal guard's ceiling (gles_android_perf.cpp)
+	// first: a device heading for throttling gets a smaller scene before its frames slow down.
+	if (!m_dynRes.setCeiling(d3d8gles_perf_scene_ceiling()) && !m_dynRes.onFrame(frameMs, waitMs))
 		return;
 	const int percent = m_dynRes.percent();
 

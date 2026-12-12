@@ -223,6 +223,10 @@ struct Stats
 };
 Stats takeStats();
 bool running();
+// GeneralsX @performance Claude 12/12/2026 The render thread's kernel thread id while it runs,
+// 0 otherwise; the Android performance-hint session (gles_android_perf.cpp) groups it with the
+// engine's thread.
+int renderThreadTid();
 
 // GeneralsX @performance Android port 01/10/2026 Where the render thread's time goes: the draw
 // calls themselves, the swap (which blocks when the GPU is behind), and data uploads. logs-41 cut

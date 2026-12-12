@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- GeneralsX @feature Claude 12/12/2026 The game handles the system game dashboard's
+     Performance and Battery modes itself (GamePerformanceSession.java -> the engine's power
+     mode), so the system must not apply its own interventions on top: downscaling would resize
+     the surface under the engine's touch mapping and upscaler, and an FPS override would fight
+     the engine's frame limiter. -->
+<game-mode-config xmlns:android="http://schemas.android.com/apk/res/android"
+    android:supportsBatteryGameMode="true"
+    android:supportsPerformanceGameMode="true"
+    android:allowGameDownscaling="false"
+    android:allowGameFpsOverride="false" />
