@@ -314,6 +314,8 @@
     <string name="setup_updates_none">Vse jest aktualno.</string>
     <string name="setup_updates_engine_ready">Novějši motor (versija %1$d) jest skačany. Bude uživany pri slědujučem zapusku igry.</string>
     <string name="setup_updates_engine_needs_apk">Novějši motor (versija %1$d) trěbuje novy APK. Skačajte ga so stranice projekta.</string>
+    <string name="setup_updates_engine_disabled">Motor (izdanje %1$d) jest izključeny na tom ustrojstvu, poneže dvakrat ne mogl startovati; vbudovano izdanje %2$d se koristi. Naciskni «Prověriti aktualizacije», da by poprobovati ponovno, i pošlji žurnaly, ako ne uspěje.</string>
+    <string name="setup_updates_engine_retry">Motor (izdanje %1$d) bude ponovno isprobovany pri slědujučem startu.</string>
     <string name="setup_updates_failed">Prověrka ne udala se: %1$s</string>
     <string name="setup_updates_not_published">Aktualizacije jesče ne byli publikovane.</string>
     <string name="setup_updates_offline">Nema svezi s internetom. Launcher i igra rabotajut i bez njego; aktualizacije budut prověrjene slědujuči raz.</string>

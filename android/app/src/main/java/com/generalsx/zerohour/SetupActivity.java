@@ -723,13 +723,15 @@ public class SetupActivity extends Activity {
         renderUpdateProgress();
         new Thread(() -> {
             final android.content.Context app = getApplicationContext();
+            // GeneralsX @bugfix Claude 12/12/2026 The button (userAsked) also gives an engine that was
+            // switched off after failed starts its attempts back; the silent check only reports it.
             final UpdateManager.Result r = UpdateManager.check(app, true, event ->
                 runOnUiThread(() -> {
                     if (updateCheckRunning) {
                         updateProgress = event;
                         renderUpdateProgress();
                     }
-                }));
+                }), userAsked);
             runOnUiThread(() -> {
                 updateCheckRunning = false;
                 if (!r.ok) {
@@ -743,6 +745,11 @@ public class SetupActivity extends Activity {
                 } else if (r.engineIncompatible) {
                     updateProgressMessage = "ERROR:" +
                         getString(R.string.setup_updates_engine_needs_apk, r.engineSeq);
+                } else if (r.engineRetried) {
+                    updateProgressMessage = getString(R.string.setup_updates_engine_retry, r.engineSeq);
+                } else if (r.engineDisabled) {
+                    updateProgressMessage = "ERROR:" + getString(R.string.setup_updates_engine_disabled,
+                        r.engineSeq, UpdateManager.bundledEngineSeq(app));
                 } else {
                     updateProgressMessage = userAsked ? getString(R.string.setup_updates_none) : null;
                 }
@@ -769,6 +776,11 @@ public class SetupActivity extends Activity {
                     toast(getString(R.string.setup_updates_engine_ready, r.engineSeq));
                 } else if (r.engineIncompatible) {
                     toast(getString(R.string.setup_updates_engine_needs_apk, r.engineSeq));
+                } else if (r.engineRetried) {
+                    toast(getString(R.string.setup_updates_engine_retry, r.engineSeq));
+                } else if (r.engineDisabled) {
+                    toast(getString(R.string.setup_updates_engine_disabled, r.engineSeq,
+                        UpdateManager.bundledEngineSeq(app)));
                 } else if (userAsked) {
                     toast(getString(R.string.setup_updates_none));
                 }

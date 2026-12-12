@@ -131,6 +131,43 @@ final class UpdateManager {
         return new File(updateDir(ctx), "engine_bad_own_v1.txt");
     }
 
+    // GeneralsX @bugfix Claude 12/12/2026 Every decision the updater makes, on the device, in a file
+    // the Logs screen shares. Until now they went to logcat only, which a player cannot read: an
+    // engine that was dropped after two failed starts, or skipped for a library mismatch, left the
+    // Updates card saying "Everything is up to date" next to the built-in build, with no trace why.
+    static final String UPDATE_LOG = "update.log";
+    private static final long UPDATE_LOG_MAX_BYTES = 64 * 1024;
+
+    static File updateLogFile(Context ctx) {
+        return new File(updateDir(ctx), UPDATE_LOG);
+    }
+
+    static synchronized void logEvent(Context ctx, String message) {
+        Log.i(TAG, message);
+        File log = updateLogFile(ctx);
+        File dir = log.getParentFile();
+        if (dir != null && !dir.isDirectory() && !dir.mkdirs()) {
+            return;
+        }
+        if (log.length() > UPDATE_LOG_MAX_BYTES) {
+            File previous = new File(dir, UPDATE_LOG + ".prev");
+            previous.delete();
+            log.renameTo(previous);
+        }
+        String stamp = new java.text.SimpleDateFormat("yyyy-MM-dd HH:mm:ss", java.util.Locale.US)
+            .format(new java.util.Date());
+        try (OutputStream out = new FileOutputStream(log, true)) {
+            out.write((stamp + " " + message + "\n").getBytes(StandardCharsets.UTF_8));
+        } catch (IOException e) {
+            Log.w(TAG, "cannot write " + log, e);
+        }
+    }
+
+    /** The updated engine that was switched off after failed starts, or 0. */
+    static int disabledEngineSeq(Context ctx) {
+        return readInt(badEngineMarker(ctx));
+    }
+
     // ---------------------------------------------------------------------------------------
     // Settings
 
@@ -230,12 +267,15 @@ final class UpdateManager {
             }
         }
         if (failures >= 2) {
-            Log.w(TAG, "engine " + seq + " failed to reach the main menu twice; using the APK's engine");
+            logEvent(ctx, "boot: engine " + seq + " failed to reach the main menu twice; switched off,"
+                + " the APK's engine " + bundledEngineSeq(ctx) + " runs instead");
             writeText(badEngineMarker(ctx), Integer.toString(seq));
             pending.delete();
             return false;
         }
         writeText(pending, seq + " " + failures);
+        logEvent(ctx, "boot: starting updated engine " + seq
+            + (failures > 0 ? " (previous start did not reach the main menu)" : ""));
         return true;
     }
 
@@ -251,6 +291,8 @@ final class UpdateManager {
         int engineSeq;              // engine offered by the manifest, 0 if none
         boolean engineDownloaded;   // newly downloaded and ready for the next start
         boolean engineIncompatible; // offered but built against other libraries -- needs a new APK
+        boolean engineDisabled;     // offered, but switched off on this device after failed starts
+        boolean engineRetried;      // a switched-off engine re-armed because the player asked
         boolean offline;            // no network: nothing changed, the last good update stays in use
         String datapackAvailable;   // newer community data on the GeneralsOnline CDN, not yet installed
         String datapackInstalled;   // community data updated by this check
@@ -285,6 +327,29 @@ final class UpdateManager {
 
     // GeneralsX @feature ChatGPT 10/10/2026 Keep the old call path unchanged.
     static synchronized Result check(Context ctx, boolean withEngine, ProgressListener listener) {
+        return check(ctx, withEngine, listener, false);
+    }
+
+    /**
+     * @param retryDisabled the player pressed Check for updates: an offered engine that was switched
+     *        off after failed starts gets its two starts again (the boot marker still protects them).
+     */
+    static synchronized Result check(Context ctx, boolean withEngine, ProgressListener listener,
+                                     boolean retryDisabled) {
+        Result r = checkOnce(ctx, withEngine, listener, retryDisabled);
+        logEvent(ctx, "check: " + (r.ok ? "ok" : "failed (" + r.error + ")")
+            + " serial=" + r.serial + " accepted=" + acceptedSerial(ctx)
+            + " offered_engine=" + r.engineSeq + " bundled=" + bundledEngineSeq(ctx)
+            + " active=" + readInt(activeEngineMarker(ctx)) + " disabled=" + disabledEngineSeq(ctx)
+            + (r.engineDownloaded ? " engine_downloaded" : "")
+            + (r.engineIncompatible ? " engine_needs_new_apk" : "")
+            + (r.engineDisabled ? " engine_switched_off" : "")
+            + (r.engineRetried ? " engine_retry_armed" : ""));
+        return r;
+    }
+
+    private static Result checkOnce(Context ctx, boolean withEngine, ProgressListener listener,
+                                    boolean retryDisabled) {
         Result r = new Result();
         report(listener, PROGRESS_CHECKING, "", 0, ENGINE_LIBS.length, 0, -1);
         try {
@@ -331,7 +396,7 @@ final class UpdateManager {
 
             JSONObject engine = manifest.optJSONObject("engine");
             if (engine != null && withEngine) {
-                applyEngine(ctx, engine, manifestBytes, signatureText, r, listener);
+                applyEngine(ctx, engine, manifestBytes, signatureText, r, listener, retryDisabled);
             }
 
             noticeNewerDatapack(ctx, r);
@@ -522,12 +587,22 @@ final class UpdateManager {
     }
 
     private static void applyEngine(Context ctx, JSONObject engine, byte[] manifestBytes,
-                                    byte[] signatureText, Result r, ProgressListener listener) throws Exception {
+                                    byte[] signatureText, Result r, ProgressListener listener,
+                                    boolean retryDisabled) throws Exception {
         int seq = engine.optInt("seq", 0);
         r.engineSeq = seq;
-        if (seq <= bundledEngineSeq(ctx) || seq < readInt(activeEngineMarker(ctx))
-                || seq == readInt(badEngineMarker(ctx))) {
+        if (seq <= bundledEngineSeq(ctx) || seq < readInt(activeEngineMarker(ctx))) {
             return;
+        }
+        if (seq == readInt(badEngineMarker(ctx))) {
+            if (!retryDisabled) {
+                r.engineDisabled = true;
+                return;
+            }
+            // Both start attempts again; a third and fourth failure switch it off again.
+            badEngineMarker(ctx).delete();
+            bootPendingMarker(ctx).delete();
+            r.engineRetried = true;
         }
         JSONObject requires = engine.optJSONObject("requires_libs");
         if (requires == null || !librariesMatch(ctx, requires)) {
@@ -576,6 +651,9 @@ final class UpdateManager {
         prefs(ctx).edit().putString(KEY_DEPS_OK_FOR, depsStamp(ctx, seq)).apply();
         pruneOtherEngines(ctx, seq);
         r.engineDownloaded = !wasActive;
+        if (r.engineDownloaded) {
+            logEvent(ctx, "install: engine " + seq + " verified and ready for the next start");
+        }
     }
 
     // ---------------------------------------------------------------------------------------
@@ -586,6 +664,8 @@ final class UpdateManager {
         File[] installedLibraries = libDir.listFiles((dir, name) -> name.endsWith(".so")
             && !name.equals("libmain.so") && !name.equals("libmain60.so"));
         if (installedLibraries == null || installedLibraries.length != requires.length()) {
+            logEvent(ctx, "libraries: this APK has " + (installedLibraries == null ? 0 : installedLibraries.length)
+                + " native libraries besides the engine, the engine was built with " + requires.length());
             return false;
         }
         for (Iterator<String> it = requires.keys(); it.hasNext(); ) {
@@ -596,7 +676,7 @@ final class UpdateManager {
             }
             File installed = new File(libDir, lib);
             if (!installed.isFile() || !requires.optString(lib, "").equalsIgnoreCase(sha256(installed))) {
-                Log.i(TAG, "engine needs a different " + lib + " than this APK installed");
+                logEvent(ctx, "libraries: the engine needs a different " + lib + " than this APK installed");
                 return false;
             }
         }

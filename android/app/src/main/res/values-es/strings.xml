@@ -314,6 +314,8 @@
     <string name="setup_updates_none">Todo está al día.</string>
     <string name="setup_updates_engine_ready">Se ha descargado un motor más reciente (versión %1$d). Se usará la próxima vez que inicies el juego.</string>
     <string name="setup_updates_engine_needs_apk">Un motor más reciente (versión %1$d) necesita un APK nuevo. Descárgalo de la página del proyecto.</string>
+    <string name="setup_updates_engine_disabled">El motor (compilación %1$d) se desactivó en este dispositivo tras fallar dos veces al iniciar; se usa la compilación integrada %2$d. Pulsa «Buscar actualizaciones» para volver a intentarlo y envía los registros si vuelve a fallar.</string>
+    <string name="setup_updates_engine_retry">El motor (compilación %1$d) se volverá a probar en el próximo inicio.</string>
     <string name="setup_updates_failed">No se pudo comprobar: %1$s</string>
     <string name="setup_updates_not_published">Aún no se han publicado actualizaciones.</string>
     <string name="setup_updates_offline">Sin conexión a Internet. El lanzador y el juego funcionan sin conexión; las actualizaciones se comprobarán la próxima vez.</string>

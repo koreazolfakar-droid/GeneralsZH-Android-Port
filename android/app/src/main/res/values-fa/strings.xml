@@ -314,6 +314,8 @@
     <string name="setup_updates_none">همه‌چیز به‌روز است.</string>
     <string name="setup_updates_engine_ready">موتور جدیدتر (نسخه %1$d) دانلود شد. بار بعد که بازی را اجرا کنید استفاده می‌شود.</string>
     <string name="setup_updates_engine_needs_apk">موتور جدیدتر (نسخه %1$d) به APK جدید نیاز دارد. آن را از صفحه پروژه دانلود کنید.</string>
+    <string name="setup_updates_engine_disabled">موتور (نسخهٔ %1$d) پس از دو بار شکست در اجرا روی این دستگاه خاموش شد و نسخهٔ داخلی %2$d استفاده می‌شود. برای امتحان دوباره «بررسی به‌روزرسانی» را بزنید و اگر باز هم ناموفق بود، گزارش‌ها را بفرستید.</string>
+    <string name="setup_updates_engine_retry">موتور (نسخهٔ %1$d) در اجرای بعدی دوباره امتحان می‌شود.</string>
     <string name="setup_updates_failed">بررسی به‌روزرسانی ناموفق بود: %1$s</string>
     <string name="setup_updates_not_published">هنوز به‌روزرسانی‌ای منتشر نشده است.</string>
     <string name="setup_updates_offline">اتصال اینترنت وجود ندارد. لانچر و بازی بدون اینترنت هم کار می‌کنند؛ به‌روزرسانی‌ها دفعه بعد بررسی می‌شوند.</string>

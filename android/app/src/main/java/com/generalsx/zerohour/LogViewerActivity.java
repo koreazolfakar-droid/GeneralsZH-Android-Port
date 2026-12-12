@@ -261,6 +261,10 @@ public class LogViewerActivity extends Activity {
                     new java.io.FileOutputStream(zipFile, false))) {
                 fileCount += addLogFileToZip(zos, new File(getFilesDir(), "crash.log"));
                 fileCount += addLogFileToZip(zos, new File(getFilesDir(), "crash-prev.log"));
+                // GeneralsX @bugfix Claude 12/12/2026 The updater's own decisions (UpdateManager.logEvent):
+                // which engine was offered, installed, loaded or switched off, and why.
+                fileCount += addLogFileToZip(zos, UpdateManager.updateLogFile(this));
+                fileCount += addLogFileToZip(zos, new File(UpdateManager.updateLogFile(this).getPath() + ".prev"));
                 File extDir = getExternalFilesDir(null);
                 if (extDir != null) {
                     fileCount += addLogFileToZip(zos, new File(extDir, "generals-stderr.log"));

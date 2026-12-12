@@ -314,6 +314,8 @@
     <string name="setup_updates_none">已是最新。</string>
     <string name="setup_updates_engine_ready">已下载新版引擎（构建 %1$d）。下次启动游戏时生效。</string>
     <string name="setup_updates_engine_needs_apk">新版引擎（构建 %1$d）需要新的 APK。请到项目页面下载。</string>
+    <string name="setup_updates_engine_disabled">引擎版本 %1$d 两次启动失败后已在本设备上停用，正在使用内置版本 %2$d。点击“检查更新”可再次尝试；如果仍然失败，请发送日志。</string>
+    <string name="setup_updates_engine_retry">引擎版本 %1$d 将在下次启动时重新尝试。</string>
     <string name="setup_updates_failed">检查更新失败：%1$s</string>
     <string name="setup_updates_not_published">尚未发布任何更新。</string>
     <string name="setup_updates_offline">没有网络连接。启动器和游戏可以离线使用；下次再检查更新。</string>
