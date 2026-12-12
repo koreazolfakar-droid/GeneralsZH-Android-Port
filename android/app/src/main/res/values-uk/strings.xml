@@ -314,6 +314,8 @@
     <string name="setup_updates_none">Усе актуально.</string>
     <string name="setup_updates_engine_ready">Завантажено новий рушій (збірка %1$d). Його буде використано під час наступного запуску гри.</string>
     <string name="setup_updates_engine_needs_apk">Новому рушію (збірка %1$d) потрібен новий APK. Завантажте його зі сторінки проєкту.</string>
+    <string name="setup_updates_engine_disabled">Рушій (збірка %1$d) вимкнено на цьому пристрої після двох невдалих запусків; використовується вбудована збірка %2$d. Натисніть «Перевірити оновлення», щоб спробувати знову, і надішліть журнали, якщо він знову не запуститься.</string>
+    <string name="setup_updates_engine_retry">Рушій (збірку %1$d) буде знову випробувано під час наступного запуску.</string>
     <string name="setup_updates_failed">Не вдалося перевірити оновлення: %1$s</string>
     <string name="setup_updates_not_published">Оновлення ще не публікувалися.</string>
     <string name="setup_updates_offline">Немає підключення до інтернету. Лаунчер і гра працюють і без нього; оновлення перевіряться наступного разу.</string>

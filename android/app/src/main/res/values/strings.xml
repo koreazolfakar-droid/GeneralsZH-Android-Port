@@ -321,6 +321,8 @@
     <string name="setup_updates_none">Everything is up to date.</string>
     <string name="setup_updates_engine_ready">A newer engine (build %1$d) has been downloaded. It will be used the next time you start the game.</string>
     <string name="setup_updates_engine_needs_apk">A newer engine (build %1$d) needs a new APK. Download it from the project page.</string>
+    <string name="setup_updates_engine_disabled">Engine build %1$d was switched off on this device after it failed to start twice; built-in build %2$d is in use. Tap Check for updates to try it again, and send the logs if it fails again.</string>
+    <string name="setup_updates_engine_retry">Engine build %1$d will be tried again at the next start.</string>
     <string name="setup_updates_failed">Update check failed: %1$s</string>
     <string name="setup_updates_not_published">No updates have been published yet.</string>
     <string name="setup_updates_offline">No internet connection. The launcher and the game work offline; updates will be checked next time.</string>

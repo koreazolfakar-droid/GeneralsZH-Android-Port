@@ -314,6 +314,8 @@
     <string name="setup_updates_none">Alles ist aktuell.</string>
     <string name="setup_updates_engine_ready">Eine neuere Engine (Build %1$d) wurde geladen. Sie wird beim nächsten Spielstart verwendet.</string>
     <string name="setup_updates_engine_needs_apk">Eine neuere Engine (Build %1$d) braucht ein neues APK. Laden Sie es von der Projektseite.</string>
+    <string name="setup_updates_engine_disabled">Engine-Build %1$d wurde auf diesem Gerät abgeschaltet, nachdem er zweimal nicht starten konnte; der integrierte Build %2$d wird verwendet. Tippe auf „Nach Updates suchen“, um ihn erneut zu versuchen, und sende die Protokolle, falls er wieder scheitert.</string>
+    <string name="setup_updates_engine_retry">Engine-Build %1$d wird beim nächsten Start erneut versucht.</string>
     <string name="setup_updates_failed">Update-Prüfung fehlgeschlagen: %1$s</string>
     <string name="setup_updates_not_published">Es wurden noch keine Updates veröffentlicht.</string>
     <string name="setup_updates_offline">Keine Internetverbindung. Launcher und Spiel funktionieren auch offline; Updates werden beim nächsten Mal geprüft.</string>

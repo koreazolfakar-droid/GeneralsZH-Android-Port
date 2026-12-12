@@ -314,6 +314,8 @@
     <string name="setup_updates_none">최신 상태입니다.</string>
     <string name="setup_updates_engine_ready">새 엔진(빌드 %1$d)을 받았습니다. 다음에 게임을 시작할 때 사용됩니다.</string>
     <string name="setup_updates_engine_needs_apk">새 엔진(빌드 %1$d)에는 새 APK가 필요합니다. 프로젝트 페이지에서 받으세요.</string>
+    <string name="setup_updates_engine_disabled">엔진 빌드 %1$d이(가) 두 번 시작에 실패해 이 기기에서 꺼졌고, 내장 빌드 %2$d을(를) 사용 중입니다. 다시 시도하려면 \'업데이트 확인\'을 누르고, 또 실패하면 로그를 보내 주세요.</string>
+    <string name="setup_updates_engine_retry">엔진 빌드 %1$d을(를) 다음 시작 때 다시 시도합니다.</string>
     <string name="setup_updates_failed">업데이트 확인 실패: %1$s</string>
     <string name="setup_updates_not_published">아직 게시된 업데이트가 없습니다.</string>
     <string name="setup_updates_offline">인터넷에 연결되어 있지 않습니다. 런처와 게임은 오프라인에서도 작동하며, 업데이트는 다음에 확인합니다.</string>

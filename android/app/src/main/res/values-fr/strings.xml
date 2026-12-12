@@ -314,6 +314,8 @@
     <string name="setup_updates_none">Tout est à jour.</string>
     <string name="setup_updates_engine_ready">Un moteur plus récent (build %1$d) a été téléchargé. Il sera utilisé au prochain lancement du jeu.</string>
     <string name="setup_updates_engine_needs_apk">Un moteur plus récent (build %1$d) nécessite un nouvel APK. Téléchargez-le depuis la page du projet.</string>
+    <string name="setup_updates_engine_disabled">Le moteur (build %1$d) a été désactivé sur cet appareil après deux échecs de démarrage ; le build intégré %2$d est utilisé. Touchez « Rechercher des mises à jour » pour le réessayer et envoyez les journaux s\'il échoue encore.</string>
+    <string name="setup_updates_engine_retry">Le moteur (build %1$d) sera réessayé au prochain démarrage.</string>
     <string name="setup_updates_failed">Échec de la vérification : %1$s</string>
     <string name="setup_updates_not_published">Aucune mise à jour n\'a encore été publiée.</string>
     <string name="setup_updates_offline">Pas de connexion Internet. Le lanceur et le jeu fonctionnent hors ligne ; les mises à jour seront vérifiées la prochaine fois.</string>
