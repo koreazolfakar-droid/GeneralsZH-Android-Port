@@ -19,6 +19,7 @@ add_library(d3d8gles STATIC
     src/d3d8gles.cpp
     src/gles_dispatch.cpp
     src/gles_thread.cpp
+    src/gles_android_perf.cpp
 )
 
 target_include_directories(d3d8gles PUBLIC

@@ -42,6 +42,13 @@ static Int64 frameRateLimitTick()
 #endif
 }
 
+static FrameRateLimit::WorkObserver s_workObserver = nullptr;
+
+void FrameRateLimit::setWorkObserver(WorkObserver observer)
+{
+	s_workObserver = observer;
+}
+
 FrameRateLimit::FrameRateLimit()
 {
 #ifdef _WIN32
@@ -60,6 +67,12 @@ Real FrameRateLimit::wait(UnsignedInt maxFps)
 {
 	PROFILER_SECTION;
 	Int64 tick = frameRateLimitTick();
+	if (s_workObserver != nullptr)
+	{
+		const UnsignedInt limitedFps = (maxFps == 0 || maxFps >= RenderFpsPreset::UncappedFpsValue) ? 0 : maxFps;
+		const long long workNs = static_cast<long long>(static_cast<double>(tick - m_start) * 1.0e9 / m_freq);
+		s_workObserver(workNs, limitedFps != 0 ? 1000000000LL / limitedFps : 0);
+	}
 
 	// Include the preset sentinel itself. Uncapped frames never sleep/spin.
 	if (maxFps == 0 || maxFps >= RenderFpsPreset::UncappedFpsValue)

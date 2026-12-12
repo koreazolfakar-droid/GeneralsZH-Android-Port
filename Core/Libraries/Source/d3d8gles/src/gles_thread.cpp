@@ -44,6 +44,7 @@ std::atomic<size_t> s_readPos{0};       // render thread: end of the commands al
 std::thread s_thread;
 std::atomic<bool> s_stop{false};
 std::atomic<bool> s_hasContext{false};  // the render thread owns the context right now
+std::atomic<int> s_renderTid{0};        // kernel tid of the render thread while it runs
 
 // Render thread sleeping on s_workCv; the engine thread wakes it only then.
 std::mutex s_workMutex;
@@ -174,6 +175,7 @@ void workerMain()
 		wakeMain();
 		return;
 	}
+	s_renderTid.store((int)gettid(), std::memory_order_release);
 	s_hasContext.store(true, std::memory_order_release);
 	wakeMain();
 
@@ -248,6 +250,7 @@ void workerMain()
 		}
 		s_workerBusyNs.fetch_add((uint64_t)(usSince(busyMark) * 1000.0), std::memory_order_relaxed);
 	}
+	s_renderTid.store(0, std::memory_order_release);
 	if (s_hasContext.load() && !SDL_GL_MakeCurrent(s_window, nullptr))
 		contextFailure("release worker on shutdown");
 	s_hasContext.store(false);
@@ -617,6 +620,11 @@ Stats takeStats()
 	s.uploadUs = (double)s_workNs[kWorkUpload].exchange(0, std::memory_order_relaxed) / 1000.0;
 	s_stats = Stats();
 	return s;
+}
+
+int renderThreadTid()
+{
+	return s_renderTid.load(std::memory_order_acquire);
 }
 
 bool running()

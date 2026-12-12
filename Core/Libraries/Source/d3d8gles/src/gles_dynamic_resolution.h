@@ -66,6 +66,7 @@ public:
 		for (int p = ((basePercent - 1) / step) * step; p >= m_cfg.floorPercent && m_count < kMaxLevels; p -= step)
 			m_levels[m_count++] = p;
 		m_level = 0;
+		m_minLevel = levelForCeiling(m_ceilingPercent);
 		m_clockMs = 0.0;
 		discardWindow();
 		m_overStreak = m_headStreak = 0;
@@ -82,6 +83,28 @@ public:
 	}
 
 	int percent() const { return m_levels[m_level]; }
+	int ceilingPercent() const { return m_ceilingPercent; }
+
+	// GeneralsX @performance Claude 12/12/2026 An upper bound below the player's scale, set by the
+	// thermal policy (gles_perf_policy.h) before the device throttles. A tighter ceiling moves the
+	// scene down to it at once; a looser one only re-opens the levels above, which the normal
+	// headroom steps then climb back through. Never below floorPercent: the lowest level is the
+	// floor. Returns true when percent() changed.
+	bool setCeiling(int ceilingPercent)
+	{
+		if (ceilingPercent > 100) ceilingPercent = 100;
+		if (ceilingPercent < 1) ceilingPercent = 1;
+		m_ceilingPercent = ceilingPercent;
+		m_minLevel = levelForCeiling(ceilingPercent);
+		if (m_level >= m_minLevel)
+			return false;
+		m_level = m_minLevel;
+		m_probation = 0;
+		m_overStreak = m_headStreak = 0;
+		m_upBlockedUntil = max(m_upBlockedUntil, m_clockMs + m_upCooldown);
+		m_reason = "thermal ceiling";
+		return true;
+	}
 	int basePercent() const { return m_levels[0]; }
 	int levels() const { return m_count; }
 	bool reduced() const { return m_level > 0; }
@@ -123,7 +146,7 @@ public:
 		if (m_probation > 0) {
 			if (--m_probation > 0)
 				return false;
-			if (avgFrame > m_preStepFrameMs * (1.0 - m_cfg.minGain)) {
+			if (avgFrame > m_preStepFrameMs * (1.0 - m_cfg.minGain) && m_level > m_minLevel) {
 				// Fewer pixels did not make the frame faster: the render side is limited by
 				// something else. Undo the step and leave the resolution alone for a while.
 				m_level--;
@@ -161,7 +184,7 @@ public:
 			m_reason = "render-bound";
 			return true;
 		}
-		if (m_headStreak >= m_cfg.headroomWindows && m_level > 0 && m_clockMs >= m_upBlockedUntil) {
+		if (m_headStreak >= m_cfg.headroomWindows && m_level > m_minLevel && m_clockMs >= m_upBlockedUntil) {
 			if (m_clockMs - m_lastDownMs >= m_cfg.calmMs)
 				m_upCooldown = m_cfg.upCooldownMs;
 			m_level--;
@@ -178,6 +201,15 @@ private:
 	static double min(double a, double b) { return a < b ? a : b; }
 	static double max(double a, double b) { return a > b ? a : b; }
 
+	// The first level at or below the ceiling; the last level (the floor) when none is.
+	int levelForCeiling(int ceilingPercent) const
+	{
+		for (int i = 0; i < m_count; ++i)
+			if (m_levels[i] <= ceilingPercent)
+				return i;
+		return m_count > 0 ? m_count - 1 : 0;
+	}
+
 	void discardWindow()
 	{
 		m_winFrames = 0;
@@ -189,6 +221,8 @@ private:
 	int m_levels[kMaxLevels] = {};
 	int m_count = 0;
 	int m_level = 0;
+	int m_minLevel = 0;
+	int m_ceilingPercent = 100;
 	double m_clockMs = 0.0;
 	int m_winFrames = 0;
 	double m_winFrameMs = 0.0;

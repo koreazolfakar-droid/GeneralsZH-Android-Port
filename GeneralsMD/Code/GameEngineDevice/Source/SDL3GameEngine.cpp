@@ -78,6 +78,8 @@
 extern "C" void d3d8gles_SetPresentUncapped(bool uncapped);
 extern "C" bool d3d8gles_restore_surface();
 extern "C" void d3d8gles_context_lost();
+extern "C" void d3d8gles_perf_start(const char *powerMode);
+extern "C" void d3d8gles_perf_frame_work(long long workNs, long long limiterPeriodNs);
 #include <android/native_window.h>
 #include <dlfcn.h>
 
@@ -2382,6 +2384,12 @@ void SDL3GameEngine::init(void)
 	// Lifecycle events can fire outside the poll cycle on iOS/Android; catch
 	// them immediately so rendering halts before the process is suspended.
 	SDL_AddEventWatch(mobileLifecycleWatcher, nullptr);
+#endif
+#if defined(__ANDROID__)
+	// GeneralsX @performance Claude 12/12/2026 Thermal guard and ADPF performance hints for the
+	// whole session, on either backend; the limiter reports each frame's work to the hint session.
+	d3d8gles_perf_start(getenv("GX_POWER_MODE"));
+	FrameRateLimit::setWorkObserver(&d3d8gles_perf_frame_work);
 #endif
 
 	fprintf(stderr, "INFO: SDL3GameEngine using pre-initialized window\n");
