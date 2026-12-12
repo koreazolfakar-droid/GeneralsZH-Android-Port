@@ -249,6 +249,7 @@ public class SetupActivity extends Activity {
         loadDxvkConfigIntoEditor();
         refreshDiagnosticsSwitches();
         refreshUpdatesStatus();
+        if (perfPage != null) perfPage.refreshStatus();
         // Once per process, not on every return to this screen.
         if (!sAutoUpdateCheckedThisProcess && UpdateManager.isAutoCheckEnabled(this)) {
             sAutoUpdateCheckedThisProcess = true;
@@ -352,7 +353,7 @@ public class SetupActivity extends Activity {
 
     private int tabTitle(int tab) {
         switch (tab) {
-            case TAB_GRAPHICS:  return R.string.nav_tab_graphics;
+            case TAB_GRAPHICS:  return R.string.nav_tab_performance;
             case TAB_INTERFACE: return R.string.nav_tab_interface;
             case TAB_TOOLS:     return R.string.nav_tab_tools;
             case TAB_HELP:      return R.string.nav_tab_help;
@@ -381,6 +382,11 @@ public class SetupActivity extends Activity {
         LinearLayout page = UiKit.scrollingPage(contentHost);
         switch (tab) {
             case TAB_GRAPHICS:
+                // GeneralsX @feature Claude 12/12/2026 The tab is "Performance" now: device
+                // profile, power mode and live status first, the existing graphics cards after.
+                perfPage = new PerformancePage(this, performanceHost());
+                perfPage.build(page);
+                UiKit.caption(page, getString(R.string.nav_tab_graphics));
                 buildSimRateSection(page);
                 // GeneralsX @tweak Android port 02/10/2026 The upscaler lives in the GLES translator
                 // (plain GLES and GLES on ANGLE); under Vulkan it does nothing, so it is not offered.
@@ -427,6 +433,8 @@ public class SetupActivity extends Activity {
     /** Forgets every page-scoped view so a stale one is never written to. */
     private void clearPageReferences() {
         statusText = null;
+        perfPage = null;
+        readyCheck = null;
         heroReady = heroMod = homeModSummary = homeEngineSummary = homeAccountSummary = null;
         homeGameSummary = homeOnlineSummary = homeUpdatesSummary = null;
         homeGameData = homeOnlineDetails = homeUpdateDetails = null;
@@ -448,6 +456,33 @@ public class SetupActivity extends Activity {
         interfaceScaleLabel = null;
         interfaceScaleWarning = null;
         java.util.Arrays.fill(diagnosticSwitches, null);
+    }
+
+    // ------------------------------------------------------------ Performance + ready check
+
+    private PerformancePage perfPage;
+    private ReadyCheckCard readyCheck;
+
+    private PerformancePage.Host performanceHost() {
+        return new PerformancePage.Host() {
+            @Override public int[] screenSize() { return SetupActivity.this.screenSize(); }
+            @Override public String gpuName() { return detectGpuName(); }
+            @Override public String renderBackend() { return getRenderBackendChoice(); }
+            @Override public int currentUpscale() { return readUpscaleMode(); }
+            @Override public void applyUpscale(int index) { writeUpscaleMode(index); }
+            @Override public boolean writeOptions(java.util.Map<String, String> changes) {
+                return SetupActivity.this.writeOptions(changes);
+            }
+            @Override public void reopen() { showTab(TAB_GRAPHICS); }
+        };
+    }
+
+    private ReadyCheckCard.Host readyCheckHost() {
+        return new ReadyCheckCard.Host() {
+            @Override public void pickGameFolder() { onSelectGameFolder(); }
+            @Override public void openPerformance() { openLauncherTab(TAB_GRAPHICS); }
+            @Override public boolean mayClean() { return !updateCheckRunning; }
+        };
     }
 
     // ------------------------------------------------------------ Home page
@@ -498,6 +533,9 @@ public class SetupActivity extends Activity {
         homeModSummary = homeMetric(metrics, R.drawable.ic_gzh_folder, R.string.mods_status_title);
         homeEngineSummary = homeMetric(metrics, R.drawable.ic_gzh_chip, R.string.launcher_engine_build);
         homeAccountSummary = homeMetric(metrics, R.drawable.ic_gzh_account, R.string.launcher_account);
+
+        readyCheck = new ReadyCheckCard(this, readyCheckHost());
+        readyCheck.build(page);
 
         // GeneralsX @tweak Android port 04/10/2026 Keep one navigation entry per destination.
         homeGameSummary = LauncherUi.row(this, page, R.drawable.ic_gzh_check,
@@ -1226,7 +1264,7 @@ public class SetupActivity extends Activity {
     // this engine source tree, so a real in-game control can't be added from
     // here. Expose the same "ResolutionFontAdjustment" percentage here
     // instead, writing straight into the Options.ini this Android build
-    // actually reads (the shared user-data dir, see optionsIniFile()) -- no need
+    // actually reads (the shared user-data dir, see OptionsIni.file()) -- no need
     // to wait for the game to visit its own Options menu first.
     private Slider uiScaleSlider;
     private TextView uiScaleLabel;
@@ -1337,7 +1375,7 @@ public class SetupActivity extends Activity {
     }
 
     private int readInterfaceScalePercent() {
-        String val = readKeyValueFile(optionsIniFile()).get("GXUiScale");
+        String val = OptionsIni.get("GXUiScale");
         if (val != null) {
             try {
                 return Math.max(100, Math.min(200, Integer.parseInt(val.trim())));
@@ -1349,16 +1387,9 @@ public class SetupActivity extends Activity {
     }
 
     private void writeInterfaceScalePercent(int percent) {
-        File file = optionsIniFile();
-        // Seeded from DefaultOptions.ini when new, for the same reason as writeUiScalePercent().
-        java.util.LinkedHashMap<String, String> prefs;
-        if (!file.isFile()) {
-            prefs = new java.util.LinkedHashMap<>(readKeyValueFile(defaultOptionsIniFile()));
-        } else {
-            prefs = new java.util.LinkedHashMap<>(readKeyValueFile(file));
-        }
-        prefs.put("GXUiScale", String.valueOf(percent));
-        writeKeyValueFile(file, prefs);
+        java.util.LinkedHashMap<String, String> change = new java.util.LinkedHashMap<>();
+        change.put("GXUiScale", String.valueOf(percent));
+        writeOptions(change);
     }
 
     // GeneralsX @feature Android port 01/10/2026 Upscaling the way a PC game offers FSR: the game keeps
@@ -1421,7 +1452,7 @@ public class SetupActivity extends Activity {
     }
 
     private int readUpscaleMode() {
-        String val = readKeyValueFile(optionsIniFile()).get("GXUpscale");
+        String val = OptionsIni.get("GXUpscale");
         if (val != null) {
             for (int i = 0; i < UPSCALE_MODES.length; i++) {
                 if (UPSCALE_MODES[i].equals(val.trim())) {
@@ -1433,14 +1464,7 @@ public class SetupActivity extends Activity {
     }
 
     private void writeUpscaleMode(int index) {
-        File file = optionsIniFile();
-        // Seeded from DefaultOptions.ini when new, for the same reason as writeUiScalePercent().
-        java.util.LinkedHashMap<String, String> prefs;
-        if (!file.isFile()) {
-            prefs = new java.util.LinkedHashMap<>(readKeyValueFile(defaultOptionsIniFile()));
-        } else {
-            prefs = new java.util.LinkedHashMap<>(readKeyValueFile(file));
-        }
+        java.util.LinkedHashMap<String, String> prefs = new java.util.LinkedHashMap<>();
         prefs.put("GXUpscale", UPSCALE_MODES[Math.max(0, Math.min(UPSCALE_MODES.length - 1, index))]);
         // The upscaler operates on the native-size output. An older user-selected
         // Resolution (including one left by the legacy GXRenderScale slider) must
@@ -1453,9 +1477,10 @@ public class SetupActivity extends Activity {
         // Native resolution is the intended output for every SGSR choice;
         // the renderer may independently choose a smaller internal render target.
         prefs.put("GXResolutionPolicy", "native");
-        prefs.remove("GXRenderScale");
-        prefs.remove("GXUpscaler");
-        writeKeyValueFile(file, prefs);
+        // null removes: both are retired keys the engine still honours if present.
+        prefs.put("GXRenderScale", null);
+        prefs.put("GXUpscaler", null);
+        writeOptions(prefs);
     }
 
     private void updateUiScaleLabel(int percent) {
@@ -1511,7 +1536,7 @@ public class SetupActivity extends Activity {
     // decide. See getRenderBackendChoice()'s comment on the same principle.
     private static String cachedGpuName;
 
-    private String detectGpuName() {
+    static String detectGpuName() {
         if (cachedGpuName != null) {
             return cachedGpuName;
         }
@@ -2443,18 +2468,13 @@ public class SetupActivity extends Activity {
     // user-data dir (SDL3Main.cpp, GENERALSX_USERDATA_DIR) since issue #9 moved it there on
     // 18/07/2026. This still pointed at the old internal <filesDir>/.local/share/... copy, so the
     // text size was saved where the game never looks and every value looked the same in game.
-    private File optionsIniFile() {
-        return new File(DataPackInstaller.userDataDir(), "Options.ini");
-    }
-
     private File defaultOptionsIniFile() {
         String gamePath = getSavedGamePath();
         return gamePath != null ? new File(gamePath, "DefaultOptions.ini") : null;
     }
 
     private int readUiScalePercent() {
-        java.util.Map<String, String> prefs = readKeyValueFile(optionsIniFile());
-        String val = prefs.get("ResolutionFontAdjustment");
+        String val = OptionsIni.get("ResolutionFontAdjustment");
         if (val != null) {
             try {
                 int percent = Integer.parseInt(val.trim());
@@ -2473,65 +2493,24 @@ public class SetupActivity extends Activity {
     }
 
     private void writeUiScalePercent(int percent) {
-        File file = optionsIniFile();
-
-        // TheSuperHackers @bugfix Android port 07/07/2026 SDL3Main.cpp only
-        // seeds Options.ini from the game folder's DefaultOptions.ini (full
-        // GPU-detail defaults) the FIRST time it doesn't already exist. If we
-        // create a bare Options.ini containing only ResolutionFontAdjustment
-        // before the user ever launches the game once, that seeding is
-        // permanently skipped and they silently lose those defaults. Seed
-        // from DefaultOptions.ini ourselves first when the file is new.
-        java.util.LinkedHashMap<String, String> prefs;
-        if (!file.isFile()) {
-            prefs = new java.util.LinkedHashMap<>(readKeyValueFile(defaultOptionsIniFile()));
-        } else {
-            prefs = new java.util.LinkedHashMap<>(readKeyValueFile(file));
-        }
-        prefs.put("ResolutionFontAdjustment", String.valueOf(percent));
-
-        writeKeyValueFile(file, prefs);
+        // TheSuperHackers @bugfix Android port 07/07/2026 SDL3Main.cpp only seeds Options.ini from
+        // the game folder's DefaultOptions.ini the FIRST time it does not exist; OptionsIni.update
+        // seeds it the same way, so writing here first never costs the player those defaults.
+        java.util.LinkedHashMap<String, String> change = new java.util.LinkedHashMap<>();
+        change.put("ResolutionFontAdjustment", String.valueOf(percent));
+        writeOptions(change);
     }
 
-    private void writeKeyValueFile(File file, java.util.Map<String, String> prefs) {
-        File parent = file.getParentFile();
-        if (parent != null && !parent.exists() && !parent.mkdirs()) {
-            Toast.makeText(this, R.string.setup_toast_options_dir_failed, Toast.LENGTH_LONG).show();
-            return;
-        }
-        try (java.io.PrintWriter w = new java.io.PrintWriter(new java.io.FileWriter(file, false))) {
-            for (java.util.Map.Entry<String, String> e : prefs.entrySet()) {
-                w.print(e.getKey());
-                w.print(" = ");
-                w.print(e.getValue());
-                w.print('\n');
-            }
+    // GeneralsX @refactor Claude 12/12/2026 Every Options.ini change goes through OptionsIni:
+    // atomic, keeps the game's own lines, seeds from DefaultOptions.ini when new.
+    private boolean writeOptions(java.util.Map<String, String> changes) {
+        try {
+            OptionsIni.update(defaultOptionsIniFile(), changes);
+            return true;
         } catch (java.io.IOException e) {
             Toast.makeText(this, getString(R.string.setup_toast_options_save_failed, e.getMessage()), Toast.LENGTH_LONG).show();
+            return false;
         }
-    }
-
-    // Matches UserPreferences::load()'s own format exactly ("key = value"
-    // lines) so a file the engine already wrote round-trips untouched.
-    private static java.util.Map<String, String> readKeyValueFile(File file) {
-        java.util.LinkedHashMap<String, String> result = new java.util.LinkedHashMap<>();
-        if (file == null || !file.isFile()) {
-            return result;
-        }
-        try (java.io.BufferedReader r = new java.io.BufferedReader(new java.io.FileReader(file))) {
-            String line;
-            while ((line = r.readLine()) != null) {
-                int eq = line.indexOf('=');
-                if (eq < 0) continue;
-                String key = line.substring(0, eq).trim();
-                String val = line.substring(eq + 1).trim();
-                if (key.isEmpty() || val.isEmpty()) continue;
-                result.put(key, val);
-            }
-        } catch (java.io.IOException ignored) {
-            // Treat as empty; caller falls back to defaults.
-        }
-        return result;
     }
 
     // GeneralsX @feature Android port game-folder-integrity-check 07/09/2026
@@ -2543,6 +2522,7 @@ public class SetupActivity extends Activity {
     // right after picking (see onActivityResult()), since even a colored
     // line can be scrolled past unnoticed but a dialog can't.
     private void refreshStatus() {
+        if (readyCheck != null) readyCheck.refresh();
         if (statusText == null) {
             return;  // the current page has no status line (see showTab())
         }
@@ -3682,7 +3662,49 @@ public class SetupActivity extends Activity {
     // rotated the phone), there's nothing to wait for.
     private boolean pendingLaunchAfterRotation = false;
 
+    // GeneralsX @feature Claude 12/12/2026 Play runs the ready check first (Preflight). A missing
+    // game folder stops here with the way to fix it, instead of a redirect from the game screen.
+    // Warnings (heat, low battery or storage) are shown once per launcher session and can be
+    // played through; cleanable leftovers never interrupt.
+    private static boolean sPreflightWarnedThisProcess;
+
     private void onLaunchGame() {
+        java.util.List<Preflight.Check> checks = Preflight.run(this, DeviceProfile.readStatus(this));
+        StringBuilder warnings = new StringBuilder();
+        boolean offerPerformance = false;
+        for (Preflight.Check check : checks) {
+            if (check.level == Preflight.Level.BLOCK) {
+                new android.app.AlertDialog.Builder(this)
+                    .setTitle(R.string.preflight_blocked_title)
+                    .setMessage(check.detail)
+                    .setPositiveButton(R.string.preflight_action_fix_folder, (d, w) -> onSelectGameFolder())
+                    .setNegativeButton(android.R.string.cancel, null)
+                    .show();
+                return;
+            }
+            if (check.level == Preflight.Level.WARN && check.action != Preflight.Action.CLEAN) {
+                if (warnings.length() > 0) warnings.append("\n\n");
+                warnings.append(getString(check.titleRes)).append(": ").append(check.detail);
+                offerPerformance |= check.action == Preflight.Action.OPEN_PERFORMANCE;
+            }
+        }
+        if (warnings.length() > 0 && !sPreflightWarnedThisProcess) {
+            sPreflightWarnedThisProcess = true;
+            android.app.AlertDialog.Builder b = new android.app.AlertDialog.Builder(this)
+                .setTitle(R.string.preflight_warn_title)
+                .setMessage(warnings)
+                .setPositiveButton(R.string.preflight_play_anyway, (d, w) -> startGameActivity())
+                .setNegativeButton(android.R.string.cancel, null);
+            if (offerPerformance) {
+                b.setNeutralButton(R.string.preflight_action_performance, (d, w) -> openLauncherTab(TAB_GRAPHICS));
+            }
+            b.show();
+            return;
+        }
+        startGameActivity();
+    }
+
+    private void startGameActivity() {
         if (getResources().getConfiguration().orientation == Configuration.ORIENTATION_LANDSCAPE) {
             startActivity(new Intent(this, GeneralsZHActivity.class));
             return;

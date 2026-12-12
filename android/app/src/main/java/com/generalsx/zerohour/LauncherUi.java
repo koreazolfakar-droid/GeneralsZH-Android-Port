@@ -158,7 +158,7 @@ final class LauncherUi {
         Menu menu = nav.getMenu();
         menu.add(0, SetupActivity.TAB_HOME, 0, R.string.nav_tab_home).setIcon(R.drawable.ic_gzh_home);
         menu.add(0, SetupActivity.TAB_MODS, 1, R.string.mods_title).setIcon(R.drawable.ic_gzh_folder);
-        menu.add(0, SetupActivity.TAB_GRAPHICS, 2, R.string.nav_tab_graphics).setIcon(R.drawable.ic_gzh_display);
+        menu.add(0, SetupActivity.TAB_GRAPHICS, 2, R.string.nav_tab_performance).setIcon(R.drawable.ic_gzh_bolt);
         menu.add(0, SetupActivity.TAB_TOOLS, 3, R.string.nav_tab_tools).setIcon(R.drawable.ic_gzh_wrench);
         nav.setSelectedItemId(selected);
         nav.setOnItemSelectedListener(item -> {

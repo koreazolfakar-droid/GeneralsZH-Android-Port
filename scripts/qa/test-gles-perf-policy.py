@@ -279,7 +279,7 @@ def run(cmd, **kw):
 
 def wiring():
     engine = (ROOT / 'GeneralsMD/Code/GameEngineDevice/Source/SDL3GameEngine.cpp').read_text()
-    assert 'd3d8gles_perf_start(getenv("GX_POWER_MODE"));' in engine
+    assert 'getenv("GX_SYSTEM_POWER_MODE")' in engine and ': getenv("GX_POWER_MODE"));' in engine
     assert 'FrameRateLimit::setWorkObserver(&d3d8gles_perf_frame_work);' in engine
     pipeline = (SRC / 'gles_pipeline.cpp').read_text()
     assert 'm_dynRes.setCeiling(d3d8gles_perf_scene_ceiling())' in pipeline

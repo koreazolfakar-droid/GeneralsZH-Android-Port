@@ -417,7 +417,12 @@ public class GeneralsZHActivity extends SDLActivity {
             }
         }
 
+        // GeneralsX @feature Claude 12/12/2026 Power mode for this session (launcher setting or the
+        // system game dashboard), handed to the engine before it starts; then the window-level
+        // sustained performance mode. See GamePerformanceSession.
+        String powerMode = GamePerformanceSession.prepare(this);
         super.onCreate(savedInstanceState);
+        GamePerformanceSession.applyToWindow(this, powerMode);
     }
 
     // GeneralsX @bugfix Android port 02/08/2026 A tester reported the camera

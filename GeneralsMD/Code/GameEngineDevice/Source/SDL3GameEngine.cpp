@@ -2388,7 +2388,10 @@ void SDL3GameEngine::init(void)
 #if defined(__ANDROID__)
 	// GeneralsX @performance Claude 12/12/2026 Thermal guard and ADPF performance hints for the
 	// whole session, on either backend; the limiter reports each frame's work to the hint session.
-	d3d8gles_perf_start(getenv("GX_POWER_MODE"));
+	// The system game dashboard's Performance/Battery choice, passed on by the launcher
+	// (GamePerformanceSession.java), outranks the launcher's own GXPowerMode for the session.
+	const char *systemPowerMode = getenv("GX_SYSTEM_POWER_MODE");
+	d3d8gles_perf_start(systemPowerMode != nullptr && *systemPowerMode != '\0' ? systemPowerMode : getenv("GX_POWER_MODE"));
 	FrameRateLimit::setWorkObserver(&d3d8gles_perf_frame_work);
 #endif
 
