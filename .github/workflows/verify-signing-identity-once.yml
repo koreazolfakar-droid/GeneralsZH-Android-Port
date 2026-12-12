@@ -1,0 +1,41 @@
+name: Verify OTA signing identity (one time, no output of secret)
+
+# GeneralsX @build Claude 12/12/2026 Confirms UPDATE_SIGNING_KEY exists and is the identity the
+# launcher pins, before any OTA build or publication. Prints only the PUBLIC key fingerprint.
+on:
+  push:
+    branches: [claude/ota-key-check-1797070227]
+    paths:
+      - .github/workflows/verify-signing-identity-once.yml
+
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    if: github.repository == 'koreazolfakar-droid/GeneralsZH-Android-Port'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - name: Derive public key from the secret and compare with the pinned launcher key
+        env:
+          UPDATE_SIGNING_KEY: ${{ secrets.UPDATE_SIGNING_KEY }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          set +x
+          test -n "${UPDATE_SIGNING_KEY:-}" || { echo '::error::UPDATE_SIGNING_KEY is missing'; exit 1; }
+          umask 077
+          dir="$(mktemp -d "$RUNNER_TEMP/id.XXXXXXXX")"
+          trap 'rm -rf "$dir"' EXIT
+          printf '%s\n' "$UPDATE_SIGNING_KEY" > "$dir/k.pem"
+          unset UPDATE_SIGNING_KEY
+          openssl pkey -in "$dir/k.pem" -text_pub -noout | grep -q 'prime256v1' || { echo '::error::secret is not P-256'; exit 1; }
+          openssl pkey -in "$dir/k.pem" -pubout -outform DER > "$dir/derived.der"
+          openssl pkey -pubin -in android/app/src/main/assets/update-public.pem -outform DER > "$dir/pinned.der"
+          cmp -s "$dir/derived.der" "$dir/pinned.der" || { echo '::error::secret does not match the pinned launcher key'; exit 1; }
+          echo "PASS: UPDATE_SIGNING_KEY present, ECDSA P-256, public key matches update-public.pem"
+          echo "public key SHA-256: $(sha256sum "$dir/pinned.der" | cut -c1-64)"
