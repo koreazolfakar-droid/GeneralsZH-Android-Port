@@ -2,6 +2,7 @@ name: Verify OTA signing identity (one time, no output of secret)
 
 # GeneralsX @build Claude 12/12/2026 Confirms UPDATE_SIGNING_KEY exists and is the identity the
 # launcher pins, before any OTA build or publication. Prints only the PUBLIC key fingerprint.
+# Runs on the push after Actions was enabled for this fork (12/12/2026); the first push predated it.
 on:
   push:
     branches: [claude/ota-key-check-1797070227]
