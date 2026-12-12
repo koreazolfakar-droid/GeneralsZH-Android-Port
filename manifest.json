@@ -10,14 +10,14 @@
   "engine": {
     "files": {
       "libmain.so": {
-        "sha256": "adb92660a4980764d3e20469d1709b8f4d8a948d691f3772a9bbf2a3e0c6b897",
-        "size": 42360224,
-        "url": "https://raw.githubusercontent.com/koreazolfakar-droid/GeneralsZH-Android-Port/updates/engine/3695/libmain.so.gz"
+        "sha256": "9156e599ca0f2931f0da5b58216e6754c7f410d61d1e0f20e358fc58bc720010",
+        "size": 42364528,
+        "url": "https://raw.githubusercontent.com/koreazolfakar-droid/GeneralsZH-Android-Port/updates/engine/3703/libmain.so.gz"
       },
       "libmain60.so": {
-        "sha256": "aa5db8ef1d3dc5f3221f15e028e08aef993b200d1e1030783ba7101374e0a12e",
-        "size": 42364512,
-        "url": "https://raw.githubusercontent.com/koreazolfakar-droid/GeneralsZH-Android-Port/updates/engine/3695/libmain60.so.gz"
+        "sha256": "4d4d486b43ed67824c28a67a454d442194c9c992f3bc63effcc29873d055170a",
+        "size": 42364720,
+        "url": "https://raw.githubusercontent.com/koreazolfakar-droid/GeneralsZH-Android-Port/updates/engine/3703/libmain60.so.gz"
       }
     },
     "requires_libs": {
@@ -37,11 +37,11 @@
       "libmain_hook.so": "21a208461e3f408d953bd7557bc7f0fc536d357827b7c06da71745d0f1835860",
       "libopenal.so": "3674bdca53dd3fe7bb1464e9ac73ba5445268e40b0d8513d595579c998d0ab2b"
     },
-    "seq": 3695,
-    "source_commit": "51a07828fdc861de56fbd7f63f7967496ad60470"
+    "seq": 3703,
+    "source_commit": "687b98158861c826e54548ea756dba679f16b347"
   },
-  "note": "Engine 3695: GLES scene dynamic resolution (lowers the 3D scene only while the render side is the bottleneck, never below 60 percent; GXDynamicResolution=off in Options.ini disables it), frame limiter low-spin pacing (PR 48), and the 3687 audio work. Host tests and AArch64 30/60Hz CI passed; device rendering, FPS and gameplay remain unverified on the device. Engine-only OTA; no APK; 3687 kept as rollback on the updates branch.",
+  "note": "Engine 3703: thermal guard (AThermal status and headroom cap the 3D scene scale through the dynamic resolution before the SoC throttles; balanced by default, GXPowerMode=performance/battery in Options.ini), ADPF performance hints on Android 13+ (actual work per frame reported to the system), and immersive mode requested again when the game regains focus (fixes the bottom of the screen cut off after leaving and returning). Includes 3695. Host tests and AArch64 30/60Hz CI passed; device behaviour remains unverified. Engine-only OTA; no APK required; 3695 kept as rollback on the updates branch.",
   "published": "2026-12-12",
   "schema": 1,
-  "serial": 35
+  "serial": 36
 }
