@@ -823,6 +823,10 @@ bool DX8Wrapper::Init(void * hwnd, bool lite)
 				D3D8Lib = nullptr;
 				Direct3DCreate8Ptr = &Direct3DCreate8_GLES;
 			} else {
+				// GeneralsX @build Claude 13/12/2026 - DXVK is reached only through this
+				// dlopen and the "Direct3DCreate8" export; libmain.so has no DT_NEEDED on it.
+				// The OTA publisher relies on that when it matches an engine to an APK whose
+				// DXVK build differs but exports the same symbols.
 				fprintf(stderr, "DEBUG: DX8Wrapper::Init() - Loading libdxvk_d3d8.so (Android, Vulkan opt-in)...\n");
 				D3D8Lib = LoadLibrary("libdxvk_d3d8.so");
 				fprintf(stderr, "DEBUG: DX8Wrapper::Init() - LoadLibrary result: %p\n", (void*)D3D8Lib);
