@@ -78,6 +78,7 @@
 #include "Common/Registry.h"
 #include "Common/GameCommon.h"	// FOR THE ALLOW_DEBUG_CHEATS_IN_RELEASE #define
 #include "GXTrace.h"
+#include "Common/BattleLoadGovernor.h"
 
 #include <chrono>
 
@@ -1211,6 +1212,21 @@ void GameEngine::update()
 		// (and drowning the exported log in) full GX_TRACE font/UI tracing.
 		const bool gxPerfTrace = GXTrace::isPerfEnabled();
 		std::chrono::steady_clock::time_point gxT0, gxT1, gxT2, gxT3, gxT4, gxT5;
+
+		// GeneralsX @feature Android port 12/12/2026 Battle load governor: feed it the wall time
+		// of the previous full frame (work + present + limiter wait), before this frame's client
+		// update draws, so a cut decided now shows up in this very frame. BattleLoadGovernor.h.
+		{
+			static std::chrono::steady_clock::time_point s_lastFrameStart;
+			static bool s_haveLastFrame = false;
+			const std::chrono::steady_clock::time_point frameStart = std::chrono::steady_clock::now();
+			const Real frameMs = s_haveLastFrame
+				? (Real)std::chrono::duration<double, std::milli>(frameStart - s_lastFrameStart).count()
+				: 0.0f;
+			s_lastFrameStart = frameStart;
+			s_haveLastFrame = true;
+			TheBattleLoadGovernor->onFrame(frameMs);
+		}
 
 		{
 			// VERIFY CRC needs to be in this code block.  Please to not pull TheGameLogic->update() inside this block.

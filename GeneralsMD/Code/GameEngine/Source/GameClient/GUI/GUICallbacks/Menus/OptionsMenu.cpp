@@ -77,6 +77,7 @@
 
 #include "ww3d.h"
 #include "texturefilter.h"
+#include "Common/BattleLoadGovernor.h"
 
 // This is for non-RC builds only!!!
 #define VERBOSE_VERSION L"Release"
@@ -933,6 +934,10 @@ static void DestroyOptionsLayout() {
 
 	TheShell->destroyOptionsLayout();
 	OptionsLayout = nullptr;
+
+	// GeneralsX @feature Android port 12/12/2026 Settings are saved by now: the governor re-reads
+	// them as the player's baseline on its next frame.
+	TheBattleLoadGovernor->setSuspended(FALSE);
 }
 
 static void showAdvancedOptions()
@@ -986,6 +991,10 @@ void OptionsMenuInit( WindowLayout *layout, void *userData )
 	{
 		pref = NEW OptionPreferences;
 	}
+
+	// GeneralsX @feature Android port 12/12/2026 The menu reads and saves the live settings; hand
+	// back whatever the battle load governor reduced so it shows and saves the player's own.
+	TheBattleLoadGovernor->setSuspended(TRUE);
 
 	SignalUIInteraction(SHELL_SCRIPT_HOOK_OPTIONS_OPENED);
 
