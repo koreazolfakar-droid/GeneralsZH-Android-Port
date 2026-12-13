@@ -437,6 +437,24 @@ bool WebGLPipeline::initContext(int w, int h, SDL_Window *window)
 		(strstr(extensions, "GL_EXT_texture_compression_s3tc") != nullptr ||
 		 strstr(extensions, "GL_EXT_texture_compression_dxt1") != nullptr);
 
+	// GeneralsX @perf Android port 13/12/2026 ETC2/EAC are core in OpenGL ES 3.0, but ask the
+	// driver anyway rather than assume: the transcode below is only worth anything if the
+	// hardware samples the result directly.
+	{
+		GLint n = 0;
+		glGetIntegerv(GL_NUM_COMPRESSED_TEXTURE_FORMATS, &n);
+		bool rgb = false, rgba = false;
+		if (n > 0 && n < 4096) {
+			std::vector<GLint> fmts((size_t)n);
+			glGetIntegerv(GL_COMPRESSED_TEXTURE_FORMATS, fmts.data());
+			for (GLint f : fmts) {
+				if (f == 0x9274) rgb = true;   // GL_COMPRESSED_RGB8_ETC2
+				if (f == 0x9278) rgba = true;  // GL_COMPRESSED_RGBA8_ETC2_EAC
+			}
+		}
+		m_hasETC2 = rgb && rgba;
+	}
+
 	m_fbWidth = w;
 	m_fbHeight = h;
 	m_curRTWidth = w;
@@ -481,7 +499,7 @@ bool WebGLPipeline::initContext(int w, int h, SDL_Window *window)
 		fprintf(stderr, "[d3d8gles] default framebuffer bits: r=%d g=%d b=%d a=%d depth=%d stencil=%d\n",
 			(int)rb, (int)gb, (int)bb, (int)ab, (int)db, (int)sb);
 	}
-	fprintf(stderr, "[d3d8gles] GLES3 context ready %dx%d (s3tc=%d)\n", w, h, (int)m_hasS3TC);
+	fprintf(stderr, "[d3d8gles] GLES3 context ready %dx%d (s3tc=%d etc2=%d)\n", w, h, (int)m_hasS3TC, (int)m_hasETC2);
 	return true;
 }
 
@@ -1289,6 +1307,350 @@ static bool DecodeDXTLevel(D3DFORMAT fmt, unsigned w, unsigned h,
 	return true;
 }
 
+// ---------------------------------------------------------------------------
+// GeneralsX @perf Android port 13/12/2026 ETC2 transcoding.
+//
+// Without S3TC (most Android GPUs) every DXT texture used to live on the GPU as RGBA8: 4x the
+// memory of a DXT5 original and 8x a DXT1 one, and as much more bandwidth every time it is
+// sampled. That is what fills a phone's RAM with a big mod, and what a mobile GPU runs out of
+// first in a large battle. ETC2 is core GLES 3.0 at the same 4/8 bits per texel as DXT.
+//
+// No stutter, by construction:
+//   1. First sight of a texture: the existing software DXT decode uploads RGBA8 right away, so
+//      the frame is never held up, and a copy of the DXT data goes to a background worker.
+//   2. The worker (lowered priority, never touches GL) decodes, encodes ETC2 (gles_etc2.h) and
+//      writes the result to a disk cache keyed by a hash of the texture's contents.
+//   3. The next bind of that texture swaps the ETC2 levels in: glCompressedTexImage2D of data
+//      already in memory, a fraction of a millisecond.
+//   4. Every later load of the same texture -- this session or the next -- reads the cache file
+//      and uploads ETC2 directly, skipping even the software decode.
+// A DXT3/5 texture whose alpha is opaque everywhere becomes ETC2 RGB (4 bpp, not 8); a DXT1
+// texture with punch-through holes becomes ETC2+EAC so the holes stay exact.
+// Off switch: gx_no_etc2.txt in the game folder, or GX_ETC2=0.
+// ---------------------------------------------------------------------------
+
+
+#include "gles_etc2.h"
+#include <atomic>
+#include <condition_variable>
+#include <deque>
+#include <mutex>
+#include <thread>
+#include <cerrno>
+#include <sys/stat.h>
+#if defined(__ANDROID__) || defined(__linux__)
+#include <sys/resource.h>
+#include <sys/syscall.h>
+#include <unistd.h>
+#endif
+
+static const GLenum kGLCompressedRGB8ETC2 = 0x9274;
+static const GLenum kGLCompressedRGBA8ETC2EAC = 0x9278;
+// A texture rewritten more often than this is dynamic content; transcoding it would only burn
+// the worker for results that are stale before they arrive.
+static const uint32_t kEtc2MaxDirtyUploads = 3;
+
+struct Etc2Level
+{
+	unsigned w = 0, h = 0;
+	std::vector<uint8_t> data;
+};
+
+struct Etc2Job
+{
+	uint64_t key = 0;
+	D3DFORMAT fmt = D3DFMT_UNKNOWN;
+	std::vector<Etc2Level> src;   // DXT input, owned by the worker until it finishes
+	std::vector<Etc2Level> out;   // ETC2 output, valid once state == 1
+	GLenum glFormat = 0;
+	std::atomic<int> state{0};    // 0 queued/running, 1 ready, 2 failed
+};
+
+static bool Etc2Enabled()
+{
+	static const bool enabled = [] {
+		const char *env = getenv("GX_ETC2");
+		if (env != nullptr && (strcmp(env, "0") == 0 || strcmp(env, "off") == 0))
+			return false;
+		FILE *marker = fopen("gx_no_etc2.txt", "r");
+		if (marker != nullptr) {
+			fclose(marker);
+			return false;
+		}
+		return true;
+	}();
+	return enabled;
+}
+
+// Set after a driver rejects an ETC2 upload: everything falls back to RGBA8 for the session.
+static std::atomic<bool> s_etc2Broken{false};
+
+static std::atomic<uint64_t> s_etc2Textures{0}, s_etc2Bytes{0}, s_etc2Rgba8Bytes{0}, s_etc2CacheHits{0};
+
+static const std::string &Etc2CacheDir()
+{
+	static const std::string dir = [] {
+		// App-private storage (on Android, the internal files dir): always writable, not
+		// visible to the player, and cleared with the app's data.
+		std::string d;
+		char *pref = SDL_GetPrefPath("GeneralsX", "GeneralsX");
+		if (pref != nullptr) {
+			d = std::string(pref) + "gx_texcache/";   // SDL's path ends in a separator
+			SDL_free(pref);
+			if (mkdir(d.c_str(), 0700) != 0 && errno != EEXIST)
+				d.clear();
+		}
+		fprintf(stderr, "[d3d8gles] ETC2 cache: %s\n", d.empty() ? "unavailable (transcodes are kept for this session only)" : d.c_str());
+		return d;
+	}();
+	return dir;
+}
+
+static std::string Etc2CachePath(uint64_t key)
+{
+	char name[40];
+	snprintf(name, sizeof(name), "%016llx.etc2", (unsigned long long)key);
+	return Etc2CacheDir() + name;
+}
+
+static uint64_t Etc2Mix(uint64_t h, uint64_t v)
+{
+	h ^= v + 0x9E3779B97F4A7C15ull + (h << 6) + (h >> 2);
+	h *= 0xFF51AFD7ED558CCDull;
+	return h ^ (h >> 33);
+}
+
+// Identity of a texture's contents: format, every level's size and every byte. Two textures
+// with the same key are the same image, whatever file or mod they came from.
+static uint64_t Etc2Key(const WebGLTexture *tex)
+{
+	uint64_t h = Etc2Mix(0x47584554433201ull, (uint64_t)tex->m_format);
+	for (const WebGLSurface *s : tex->m_levels) {
+		h = Etc2Mix(h, ((uint64_t)s->m_width << 32) | s->m_height);
+		const uint8_t *p = s->m_bits.data();
+		const size_t n = s->m_bits.size();
+		size_t i = 0;
+		for (; i + 8 <= n; i += 8) {
+			uint64_t v;
+			memcpy(&v, p + i, 8);
+			h = Etc2Mix(h, v);
+		}
+		uint64_t tail = 0;
+		if (n > i)
+			memcpy(&tail, p + i, n - i);
+		h = Etc2Mix(h, tail ^ ((uint64_t)n << 56));
+	}
+	return h;
+}
+
+// Cache file: "GXE2", version, key, GL format, level count, then per level w, h, size, bytes.
+static const uint32_t kEtc2CacheVersion = 1;
+
+static void Etc2WriteCache(const Etc2Job &job)
+{
+	if (Etc2CacheDir().empty())
+		return;
+	const std::string path = Etc2CachePath(job.key);
+	const std::string tmp = path + ".tmp";
+	FILE *f = fopen(tmp.c_str(), "wb");
+	if (f == nullptr)
+		return;
+	bool ok = true;
+	auto put32 = [&](uint32_t v) { ok = ok && fwrite(&v, 4, 1, f) == 1; };
+	ok = fwrite("GXE2", 4, 1, f) == 1;
+	put32(kEtc2CacheVersion);
+	ok = ok && fwrite(&job.key, 8, 1, f) == 1;
+	put32((uint32_t)job.glFormat);
+	put32((uint32_t)job.out.size());
+	for (const Etc2Level &l : job.out) {
+		put32(l.w);
+		put32(l.h);
+		put32((uint32_t)l.data.size());
+		ok = ok && (l.data.empty() || fwrite(l.data.data(), l.data.size(), 1, f) == 1);
+	}
+	ok = (fclose(f) == 0) && ok;
+	if (!ok || rename(tmp.c_str(), path.c_str()) != 0)
+		remove(tmp.c_str());
+}
+
+// Reads a cache entry for this texture, checking every field against the texture itself, so a
+// stale, truncated or foreign file is simply a miss.
+static bool Etc2ReadCache(uint64_t key, const WebGLTexture *tex, Etc2Job *job)
+{
+	if (Etc2CacheDir().empty())
+		return false;
+	FILE *f = fopen(Etc2CachePath(key).c_str(), "rb");
+	if (f == nullptr)
+		return false;
+	bool ok = true;
+	auto get32 = [&]() { uint32_t v = 0; ok = ok && fread(&v, 4, 1, f) == 1; return v; };
+	char magic[4] = { 0, 0, 0, 0 };
+	ok = fread(magic, 4, 1, f) == 1 && memcmp(magic, "GXE2", 4) == 0;
+	ok = ok && get32() == kEtc2CacheVersion;
+	uint64_t fileKey = 0;
+	ok = ok && fread(&fileKey, 8, 1, f) == 1 && fileKey == key;
+	const uint32_t glFormat = get32();
+	ok = ok && (glFormat == kGLCompressedRGB8ETC2 || glFormat == kGLCompressedRGBA8ETC2EAC);
+	const uint32_t levels = get32();
+	ok = ok && levels == tex->m_levels.size();
+	if (ok) {
+		job->out.resize(levels);
+		for (uint32_t i = 0; i < levels && ok; ++i) {
+			Etc2Level &l = job->out[i];
+			l.w = get32();
+			l.h = get32();
+			const uint32_t size = get32();
+			ok = ok && l.w == tex->m_levels[i]->m_width && l.h == tex->m_levels[i]->m_height &&
+			     size == gx_etc2::EncodedSize(l.w, l.h, glFormat == kGLCompressedRGBA8ETC2EAC);
+			if (ok) {
+				l.data.resize(size);
+				ok = fread(l.data.data(), size, 1, f) == 1;
+			}
+		}
+	}
+	fclose(f);
+	if (!ok) {
+		job->out.clear();
+		return false;
+	}
+	job->key = key;
+	job->glFormat = glFormat;
+	return true;
+}
+
+static void Etc2Process(Etc2Job &job)
+{
+	std::vector<std::vector<uint8_t>> rgba(job.src.size());
+	bool alpha = false;
+	for (size_t i = 0; i < job.src.size(); ++i) {
+		const Etc2Level &l = job.src[i];
+		if (!DecodeDXTLevel(job.fmt, l.w, l.h, l.data.data(), l.data.size(), &rgba[i])) {
+			job.state.store(2, std::memory_order_release);
+			return;
+		}
+		const std::vector<uint8_t> &px = rgba[i];
+		for (size_t p = 3; p < px.size() && !alpha; p += 4)
+			alpha = px[p] != 255;
+	}
+	job.glFormat = alpha ? kGLCompressedRGBA8ETC2EAC : kGLCompressedRGB8ETC2;
+	job.out.resize(job.src.size());
+	for (size_t i = 0; i < job.src.size(); ++i) {
+		Etc2Level &o = job.out[i];
+		o.w = job.src[i].w;
+		o.h = job.src[i].h;
+		o.data.resize(gx_etc2::EncodedSize(o.w, o.h, alpha));
+		gx_etc2::EncodeImage(rgba[i].data(), o.w, o.h, alpha, o.data.data());
+		std::vector<uint8_t>().swap(rgba[i]);
+	}
+	std::vector<Etc2Level>().swap(job.src);
+	Etc2WriteCache(job);
+	job.state.store(1, std::memory_order_release);
+}
+
+// Background workers. Never touch GL; hold their own reference to each job, so a texture
+// released mid-transcode just leaves a result nobody collects.
+class Etc2Worker
+{
+public:
+	static Etc2Worker &get()
+	{
+		static Etc2Worker worker;
+		return worker;
+	}
+
+	void submit(std::shared_ptr<Etc2Job> job)
+	{
+		{
+			std::lock_guard<std::mutex> lock(m_mutex);
+			if (m_threads.empty()) {
+				// One worker per four cores, at least one, at most two: the game thread and
+				// the driver's own threads come first.
+				const unsigned cores = std::thread::hardware_concurrency();
+				const unsigned count = cores >= 8 ? 2 : 1;
+				for (unsigned i = 0; i < count; ++i)
+					m_threads.emplace_back([this] { run(); });
+			}
+			m_queue.push_back(std::move(job));
+		}
+		m_cv.notify_one();
+	}
+
+	~Etc2Worker()
+	{
+		{
+			std::lock_guard<std::mutex> lock(m_mutex);
+			m_stop = true;
+			m_queue.clear();
+		}
+		m_cv.notify_all();
+		for (std::thread &t : m_threads)
+			if (t.joinable())
+				t.join();
+	}
+
+private:
+	void run()
+	{
+#if defined(__ANDROID__) || defined(__linux__)
+		// Below the game thread: a transcode may take as long as it likes, a frame may not.
+		setpriority(PRIO_PROCESS, (id_t)syscall(SYS_gettid), 10);
+#endif
+		for (;;) {
+			std::shared_ptr<Etc2Job> job;
+			{
+				std::unique_lock<std::mutex> lock(m_mutex);
+				m_cv.wait(lock, [this] { return m_stop || !m_queue.empty(); });
+				if (m_stop)
+					return;
+				job = std::move(m_queue.front());
+				m_queue.pop_front();
+			}
+			// The texture may have been released or rewritten since: skip work nobody will use.
+			if (job.use_count() > 1)
+				Etc2Process(*job);
+		}
+	}
+
+	std::mutex m_mutex;
+	std::condition_variable m_cv;
+	std::deque<std::shared_ptr<Etc2Job>> m_queue;
+	std::vector<std::thread> m_threads;
+	bool m_stop = false;
+};
+
+static bool Etc2Upload(WebGLTexture *tex, const Etc2Job &job)
+{
+	if (job.out.size() != tex->m_levels.size() || job.out.empty())
+		return false;
+	while (glGetError() != GL_NO_ERROR) {}
+	uint64_t bytes = 0, rgbaBytes = 0;
+	for (size_t i = 0; i < job.out.size(); ++i) {
+		const Etc2Level &l = job.out[i];
+		glCompressedTexImage2D(GL_TEXTURE_2D, (GLint)i, job.glFormat, (GLsizei)l.w, (GLsizei)l.h, 0,
+		                       (GLsizei)l.data.size(), l.data.data());
+		bytes += l.data.size();
+		rgbaBytes += (uint64_t)l.w * l.h * 4;
+	}
+	const GLenum err = glGetError();
+	if (err != GL_NO_ERROR) {
+		fprintf(stderr, "[d3d8gles] ETC2 upload rejected (0x%x, %ux%u fmt=0x%x) -- ETC2 off for this session\n",
+			err, job.out[0].w, job.out[0].h, (unsigned)job.glFormat);
+		s_etc2Broken.store(true);
+		return false;
+	}
+	glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAX_LEVEL, (GLint)job.out.size() - 1);
+
+	const uint64_t n = ++s_etc2Textures;
+	s_etc2Bytes += bytes;
+	s_etc2Rgba8Bytes += rgbaBytes;
+	if (n == 1 || (n % 250) == 0) {
+		fprintf(stderr, "[d3d8gles] ETC2: %llu textures, %.1f MB on the GPU instead of %.1f MB as RGBA8 (%llu from cache)\n",
+			(unsigned long long)n, (double)s_etc2Bytes.load() / 1048576.0,
+			(double)s_etc2Rgba8Bytes.load() / 1048576.0, (unsigned long long)s_etc2CacheHits.load());
+	}
+	return true;
+}
+
 static bool prepareLevelUpload(D3DFORMAT fmt, unsigned w, unsigned h,
                                const uint8_t *src, size_t srcSize, bool hasS3TC, UploadDesc *out)
 {
@@ -1420,6 +1782,49 @@ void WebGLPipeline::uploadTexture(WebGLTexture *tex)
 	const int levels = (int)tex->m_levels.size();
 	const bool isDXT = FormatIsDXT(tex->m_format);
 
+	// GeneralsX @perf Android port 13/12/2026 A background ETC2 transcode finished (or failed):
+	// swap it in for the interim RGBA8 upload. See "ETC2 transcoding" above.
+	if (!g.dirty && g.etcJob) {
+		std::shared_ptr<Etc2Job> job = std::move(g.etcJob);
+		if (job->state.load(std::memory_order_acquire) == 1 && !s_etc2Broken.load()) {
+			if (Etc2Upload(tex, *job))
+				g.samplerKey = ~0u;
+			else
+				g.dirty = true; // levels may be half-respecified: redo the RGBA8 upload next bind
+		}
+		return;
+	}
+
+	if (isDXT && !m_hasS3TC && m_hasETC2 && Etc2Enabled() && !s_etc2Broken.load() && g.dirty &&
+	    ++g.dirtyUploads <= kEtc2MaxDirtyUploads) {
+		const uint64_t key = Etc2Key(tex);
+		Etc2Job cached;
+		if (Etc2ReadCache(key, tex, &cached)) {
+			++s_etc2CacheHits;
+			if (Etc2Upload(tex, cached)) {
+				g.etcJob.reset();
+				g.dirty = false;
+				g.samplerKey = ~0u;
+				return;
+			}
+		} else if (!g.etcJob || g.etcJob->key != key) {
+			std::shared_ptr<Etc2Job> job = std::make_shared<Etc2Job>();
+			job->key = key;
+			job->fmt = tex->m_format;
+			job->src.resize((size_t)levels);
+			for (int i = 0; i < levels; ++i) {
+				job->src[(size_t)i].w = tex->m_levels[i]->m_width;
+				job->src[(size_t)i].h = tex->m_levels[i]->m_height;
+				job->src[(size_t)i].data = tex->m_levels[i]->m_bits;
+			}
+			g.etcJob = job;
+			Etc2Worker::get().submit(std::move(job));
+		}
+		// Fall through: the RGBA8 path below keeps this frame on time meanwhile.
+	} else if (g.dirty) {
+		g.etcJob.reset(); // contents changed under a running transcode: its result is stale
+	}
+
 	int uploaded = 0;
 	for (int lvl = 0; lvl < levels; lvl++) {
 		WebGLSurface *s = tex->m_levels[lvl];
@@ -1541,7 +1946,8 @@ void WebGLPipeline::bindTextures(WebGLDevice *dev, ProgramInfo *prog)
 		WebGLTexture *tex = dev->getTexture2D(s);
 		glActiveTexture(GL_TEXTURE0 + s);
 		if (tex) {
-			if (tex->m_gl.dirty || tex->m_gl.name == 0) {
+			if (tex->m_gl.dirty || tex->m_gl.name == 0 ||
+			    (tex->m_gl.etcJob && tex->m_gl.etcJob->state.load(std::memory_order_acquire) != 0)) {
 				uploadTexture(tex); // binds tex->m_gl.name as a side effect
 				m_lastBoundTex[s] = tex->m_gl.name;
 			} else if (m_lastBoundTex[s] != tex->m_gl.name) {

@@ -33,6 +33,7 @@
 #include <GLES3/gl3.h>
 #include <cstdint>
 #include <cstring>
+#include <memory>
 #include <unordered_map>
 #include <vector>
 
@@ -56,6 +57,11 @@ struct GLTextureState {
 	bool dirty = true;          // shadow bits changed since last upload
 	uint32_t samplerKey = ~0u;  // last-applied filter/wrap state
 	GLuint fbo = 0;             // lazily created when used as a render target
+	// GeneralsX @perf Android port 13/12/2026 Background DXT -> ETC2 transcode for this
+	// texture, if one is running (see "ETC2 transcoding" in gles_pipeline.cpp). Holds the
+	// result until the next bind swaps it in for the interim RGBA8 upload.
+	std::shared_ptr<struct Etc2Job> etcJob;
+	uint32_t dirtyUploads = 0;  // uploads caused by new contents; a texture rewritten often stays RGBA8
 };
 
 // GL side of a VB/IB.
@@ -453,6 +459,7 @@ private:
 
 	bool m_ctxReady = false;
 	bool m_hasS3TC = false;
+	bool m_hasETC2 = false;     // GL_COMPRESSED_RGB8_ETC2 and _RGBA8_ETC2_EAC listed by the driver
 	int m_fbWidth = 0;
 	int m_fbHeight = 0;
 	SDL_Window *m_window = nullptr;
