@@ -164,6 +164,15 @@ public:
 	// right after glDeleteBuffers.
 	void invalidateBufferBinding(GLuint name);
 
+	// GeneralsX @perf Android port 13/12/2026 Draw batching (gles_pipeline.cpp, "Draw batching").
+	// Issues any draws still held in the batch. Must run before anything that changes GL
+	// objects those draws use -- the pipeline's own entry points do it; so must code outside
+	// the pipeline that deletes a GL texture or buffer (d3d8gles.cpp's destructors).
+	void flushBatch();
+	// 0 off, 1 = merge only consecutive identical draws (exact submission order), 2 = also
+	// group identical geometry within an opaque, depth-written run.
+	int batchLevel() const { return m_batchLevel; }
+
 private:
 	WebGLPipeline() = default;
 
@@ -181,7 +190,7 @@ private:
 	                GLuint ibo, unsigned indexFormat,
 	                unsigned startIndex, int baseVertexBytes, unsigned vertexCount);
 
-	ProgramInfo *getProgram(WebGLDevice *dev, unsigned fvf);
+	ProgramInfo *getProgram(WebGLDevice *dev, unsigned fvf, bool instanced = false);
 	void applyFixedState(WebGLDevice *dev);
 	void applyUniforms(WebGLDevice *dev, ProgramInfo *prog, unsigned fvf);
 	void ensureVBUploaded(WebGLVertexBuffer *vb);
@@ -404,6 +413,63 @@ private:
 	};
 	bool m_haveLightingKey = false;
 	LightingKey m_lastLightingKey{};
+
+	// ---- Draw batching state (see "Draw batching" in gles_pipeline.cpp) ----
+	struct BatchGeom {
+		GLuint vbo, ibo;
+		unsigned fvf, stride;
+		int base;
+		unsigned mode, count, itype, startIndex;
+		bool operator==(const BatchGeom &o) const { return memcmp(this, &o, sizeof(BatchGeom)) == 0; }
+	};
+	struct BatchItem {
+		uint32_t geom;     // index into m_batchGeoms
+		float world[16];   // D3D row-major, as glUniformMatrix4fv receives it
+	};
+	enum BatchBreak {
+		kBreakProgram, kBreakFixedState, kBreakViewProj, kBreakTexMat, kBreakMisc,
+		kBreakMaterial, kBreakLighting, kBreakTexture, kBreakSampler, kBreakFull,
+		kBreakNotEligible, kBreakOther, kBreakCount
+	};
+	int m_batchLevel = 0;
+	bool m_batchOpen = false;
+	bool m_batchRegroup = false;            // this run may be regrouped (opaque, depth-written)
+	ProgramInfo *m_batchProg = nullptr;
+	ProgramInfo *m_batchInstProg = nullptr;
+	std::vector<BatchGeom> m_batchGeoms;
+	std::vector<BatchItem> m_batchItems;
+	GLuint m_instanceVBO = 0;
+	size_t m_instanceOffset = 0;
+	static const size_t kInstanceRingBytes = 1u << 20;  // 16384 matrices
+	static const size_t kMaxBatchItems = 512;
+	static const unsigned kMinInstances = 3;            // below this, plain draws are cheaper
+	// Counters, folded into present()'s perf line.
+	int m_perfLogicalDraws = 0;      // draws the engine asked for
+	int m_perfBatchedItems = 0;      // of those, held in a batch
+	int m_perfInstancedCalls = 0;    // glDrawElementsInstanced calls
+	int m_perfInstances = 0;         // instances drawn by them
+	int m_perfBatchBreaks[kBreakCount] = {};
+	bool batchCanContinue(WebGLDevice *dev, ProgramInfo *prog, int *why);
+	uint32_t batchGeomIndex(const BatchGeom &g);
+	void drawBatchRun(const BatchGeom &g, const BatchItem *const *items, size_t n, bool *instProgBound);
+	// GPU frame time, from GL_EXT_disjoint_timer_query where the driver has it.
+	bool m_hasTimerQuery = false;
+	GLuint m_timerQueries[4] = {0, 0, 0, 0};
+	int m_timerQueryHead = 0;      // next query to begin
+	int m_timerQueriesInFlight = 0;
+	bool m_timerQueryActive = false;
+	double m_perfGpuMsAccum = 0.0;
+	int m_perfGpuSamples = 0;
+	void beginGpuTimer();
+	void endGpuTimerAndCollect();
+
+	// Key builders shared by the apply*() functions and draw batching (see gles_pipeline.cpp).
+	void buildFixedStateKey(WebGLDevice *dev, FixedStateKey *out);
+	void buildViewProjKey(WebGLDevice *dev, ViewProjKey *out);
+	void buildTexMatKey(WebGLDevice *dev, TexMatKey *out);
+	void buildMiscKey(WebGLDevice *dev, MiscUniformKey *out) const;
+	void buildMaterialKey(WebGLDevice *dev, MaterialKey *out);
+	void buildLightingKey(WebGLDevice *dev, LightingKey *out);
 	// One combined hit/miss counter across all four sub-blocks above, logged
 	// by present() the same way m_perfStateCacheHits/Misses is -- a per-block
 	// breakdown would be more precise but four more numbers in an

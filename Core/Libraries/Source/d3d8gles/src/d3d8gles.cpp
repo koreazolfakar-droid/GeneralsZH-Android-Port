@@ -481,6 +481,8 @@ public:
 		// happen on the GL thread with a context current, which holds here
 		// since resource release always happens from the game/render
 		// thread in this port.
+		// Pending batched draws may still reference this GL object by name.
+		if (m_gl.fbo || m_gl.name) WebGLPipeline::get()->flushBatch();
 		if (m_gl.fbo) {
 			glDeleteFramebuffers(1, &m_gl.fbo);
 			m_gl.fbo = 0;
@@ -826,6 +828,8 @@ public:
 	~WebGLVertexBuffer()
 	{
 		if (m_gl.name) {
+			// Pending batched draws may still reference this GL object by name.
+			WebGLPipeline::get()->flushBatch();
 			glDeleteBuffers(1, &m_gl.name);
 			WebGLPipeline::get()->invalidateBufferBinding(m_gl.name);
 			m_gl.name = 0;
@@ -915,6 +919,8 @@ public:
 	~WebGLIndexBuffer()
 	{
 		if (m_gl.name) {
+			// Pending batched draws may still reference this GL object by name.
+			WebGLPipeline::get()->flushBatch();
 			glDeleteBuffers(1, &m_gl.name);
 			WebGLPipeline::get()->invalidateBufferBinding(m_gl.name);
 			m_gl.name = 0;

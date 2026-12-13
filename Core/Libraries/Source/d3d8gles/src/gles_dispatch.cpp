@@ -49,6 +49,8 @@ typedef void (GL_APIENTRY *PFN_glDisable)(GLenum cap);
 typedef void (GL_APIENTRY *PFN_glDisableVertexAttribArray)(GLuint index);
 typedef void (GL_APIENTRY *PFN_glDrawArrays)(GLenum mode, GLint first, GLsizei count);
 typedef void (GL_APIENTRY *PFN_glDrawElements)(GLenum mode, GLsizei count, GLenum type, const void *indices);
+typedef void (GL_APIENTRY *PFN_glDrawElementsInstanced)(GLenum mode, GLsizei count, GLenum type, const void *indices, GLsizei instancecount);
+typedef void (GL_APIENTRY *PFN_glVertexAttribDivisor)(GLuint index, GLuint divisor);
 typedef void (GL_APIENTRY *PFN_glEnable)(GLenum cap);
 typedef void (GL_APIENTRY *PFN_glEnableVertexAttribArray)(GLuint index);
 typedef void (GL_APIENTRY *PFN_glFinish)(void);
@@ -137,6 +139,11 @@ PFN_glDisable d3d8gles_pfn_glDisable = nullptr;
 PFN_glDisableVertexAttribArray d3d8gles_pfn_glDisableVertexAttribArray = nullptr;
 PFN_glDrawArrays d3d8gles_pfn_glDrawArrays = nullptr;
 PFN_glDrawElements d3d8gles_pfn_glDrawElements = nullptr;
+// GeneralsX @perf Android port 13/12/2026 Instancing, for draw batching (gles_pipeline.cpp,
+// "Draw batching"). Core GLES 3.0, but resolved as optional: when either is missing, batching
+// reports itself unavailable and every draw takes the unbatched path.
+PFN_glDrawElementsInstanced d3d8gles_pfn_glDrawElementsInstanced = nullptr;
+PFN_glVertexAttribDivisor d3d8gles_pfn_glVertexAttribDivisor = nullptr;
 PFN_glEnable d3d8gles_pfn_glEnable = nullptr;
 PFN_glEnableVertexAttribArray d3d8gles_pfn_glEnableVertexAttribArray = nullptr;
 PFN_glFinish d3d8gles_pfn_glFinish = nullptr;
@@ -379,6 +386,16 @@ GL_APICALL void GL_APIENTRY glDrawArrays(GLenum mode, GLint first, GLsizei count
 GL_APICALL void GL_APIENTRY glDrawElements(GLenum mode, GLsizei count, GLenum type, const void *indices)
 {
 	d3d8gles_pfn_glDrawElements(mode, count, type, indices);
+}
+
+GL_APICALL void GL_APIENTRY glDrawElementsInstanced(GLenum mode, GLsizei count, GLenum type, const void *indices, GLsizei instancecount)
+{
+	d3d8gles_pfn_glDrawElementsInstanced(mode, count, type, indices, instancecount);
+}
+
+GL_APICALL void GL_APIENTRY glVertexAttribDivisor(GLuint index, GLuint divisor)
+{
+	d3d8gles_pfn_glVertexAttribDivisor(index, divisor);
 }
 
 GL_APICALL void GL_APIENTRY glEnable(GLenum cap)
@@ -629,6 +646,11 @@ GL_APICALL void GL_APIENTRY glViewport(GLint x, GLint y, GLsizei width, GLsizei 
 
 } // extern "C"
 
+bool d3d8gles_HasInstancing()
+{
+	return d3d8gles_pfn_glDrawElementsInstanced != nullptr && d3d8gles_pfn_glVertexAttribDivisor != nullptr;
+}
+
 bool d3d8gles_LoadGLESDispatch(const char *libName)
 {
 	void *lib = dlopen(libName, RTLD_NOW | RTLD_GLOBAL);
@@ -714,6 +736,9 @@ bool d3d8gles_LoadGLESDispatch(const char *libName)
 	if (!d3d8gles_pfn_glDrawArrays) { fprintf(stderr, "[d3d8gles] GLES dispatch: missing symbol glDrawArrays in %s\n", libName); ok = false; }
 	d3d8gles_pfn_glDrawElements = reinterpret_cast<PFN_glDrawElements>(dlsym(lib, "glDrawElements"));
 	if (!d3d8gles_pfn_glDrawElements) { fprintf(stderr, "[d3d8gles] GLES dispatch: missing symbol glDrawElements in %s\n", libName); ok = false; }
+	// Optional (see the declaration): a miss here only turns draw batching off.
+	d3d8gles_pfn_glDrawElementsInstanced = reinterpret_cast<PFN_glDrawElementsInstanced>(dlsym(lib, "glDrawElementsInstanced"));
+	d3d8gles_pfn_glVertexAttribDivisor = reinterpret_cast<PFN_glVertexAttribDivisor>(dlsym(lib, "glVertexAttribDivisor"));
 	d3d8gles_pfn_glEnable = reinterpret_cast<PFN_glEnable>(dlsym(lib, "glEnable"));
 	if (!d3d8gles_pfn_glEnable) { fprintf(stderr, "[d3d8gles] GLES dispatch: missing symbol glEnable in %s\n", libName); ok = false; }
 	d3d8gles_pfn_glEnableVertexAttribArray = reinterpret_cast<PFN_glEnableVertexAttribArray>(dlsym(lib, "glEnableVertexAttribArray"));

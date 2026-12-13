@@ -243,6 +243,11 @@ static bool parseFVF(unsigned fvf, FVFLayout *out)
 
 struct WebGLPipeline::ProgramInfo {
 	GLuint prog = 0;
+	// GeneralsX @perf Android port 13/12/2026 Draw batching: this variant reads the world
+	// matrix from per-instance attributes 8..11 instead of uWorld (otherwise the same shader).
+	bool instanced = false;
+	bool instVariantTried = false;     // instVariant looked up (it may still be null or unlinked)
+	ProgramInfo *instVariant = nullptr;
 	// uniforms
 	GLint uWorld = -1;
 	// uView/uProj moved into the ViewProjBlock UBO (kViewProjUBOBinding) --
@@ -295,6 +300,8 @@ WebGLPipeline *WebGLPipeline::get()
 	}
 	return s_instance;
 }
+
+static int BatchLevelFromEnvironment(); // "Draw batching" below
 
 bool WebGLPipeline::initContext(int w, int h, SDL_Window *window)
 {
@@ -455,6 +462,40 @@ bool WebGLPipeline::initContext(int w, int h, SDL_Window *window)
 		m_hasETC2 = rgb && rgba;
 	}
 
+	// GeneralsX @perf Android port 13/12/2026 Draw batching (see "Draw batching").
+	m_batchLevel = BatchLevelFromEnvironment();
+	if (m_batchLevel > 0 && !d3d8gles_HasInstancing()) {
+		fprintf(stderr, "[d3d8gles] draw batching requested but glDrawElementsInstanced/glVertexAttribDivisor "
+			"are missing -- staying unbatched\n");
+		m_batchLevel = 0;
+	}
+	if (m_batchLevel > 0) {
+		glGenBuffers(1, &m_instanceVBO);
+		glBindBuffer(GL_ARRAY_BUFFER, m_instanceVBO);
+		glBufferData(GL_ARRAY_BUFFER, (GLsizeiptr)kInstanceRingBytes, nullptr, GL_STREAM_DRAW);
+		glBindBuffer(GL_ARRAY_BUFFER, 0);
+		m_batchItems.reserve(kMaxBatchItems);
+	}
+	fprintf(stderr, "[d3d8gles] draw batching: level %d (%s)\n", m_batchLevel,
+		m_batchLevel == 0 ? "off" : m_batchLevel == 1 ? "consecutive, exact" : "consecutive + opaque regroup, experimental");
+
+	// GPU time per frame, for the perf line. Only results already available are read, so this
+	// never waits on the GPU; drivers without the extension just report n/a.
+	m_hasTimerQuery = extensions != nullptr && strstr(extensions, "GL_EXT_disjoint_timer_query") != nullptr;
+	if (m_hasTimerQuery) {
+		while (glGetError() != GL_NO_ERROR) {}
+		glGenQueries(4, m_timerQueries);
+		glBeginQuery(0x88BF /*GL_TIME_ELAPSED_EXT*/, m_timerQueries[0]);
+		glEndQuery(0x88BF);
+		if (glGetError() != GL_NO_ERROR) {
+			fprintf(stderr, "[d3d8gles] GPU timer queries rejected by the driver -- gpu time n/a\n");
+			m_hasTimerQuery = false;
+		} else {
+			m_timerQueryHead = 1;
+			m_timerQueriesInFlight = 1;
+		}
+	}
+
 	m_fbWidth = w;
 	m_fbHeight = h;
 	m_curRTWidth = w;
@@ -505,6 +546,7 @@ bool WebGLPipeline::initContext(int w, int h, SDL_Window *window)
 
 void WebGLPipeline::resize(int w, int h)
 {
+	flushBatch(); // draw batching: held draws go first
 	if (w == m_fbWidth && h == m_fbHeight) return;
 	// The native window surface already tracks the real size on its own
 	// (unlike a browser canvas, which needed an explicit element-size call);
@@ -826,9 +868,11 @@ static GLuint compileShader(GLenum type, const std::string &src)
 	return sh;
 }
 
-WebGLPipeline::ProgramInfo *WebGLPipeline::getProgram(WebGLDevice *dev, unsigned fvf)
+WebGLPipeline::ProgramInfo *WebGLPipeline::getProgram(WebGLDevice *dev, unsigned fvf, bool instanced)
 {
-	const uint64_t key = computeProgramKey(dev, fvf);
+	uint64_t key = computeProgramKey(dev, fvf);
+	if (instanced)
+		key = (key ^ 0x1A57A1CED0C0FFEEull) * 0x100000001b3ull;
 	for (int i = 0; i < m_programCount; i++) {
 		if (m_programs[i].key == key) return m_programs[i].prog;
 	}
@@ -869,7 +913,15 @@ WebGLPipeline::ProgramInfo *WebGLPipeline::getProgram(WebGLDevice *dev, unsigned
 		snprintf(b, sizeof(b), "layout(location=%d) in vec4 aUV%d;\n", 4 + i, i);
 		vs += b;
 	}
-	vs += "uniform mat4 uWorld;\n";
+	if (instanced) {
+		// One D3D (row-major) matrix per instance, 4 rows = 4 GL columns: the same bytes
+		// glUniformMatrix4fv receives for uWorld in the plain variant, so mat4(aWorld0..3)
+		// below is bit-for-bit the matrix uWorld would have held.
+		vs += "layout(location=8) in vec4 aWorld0;\nlayout(location=9) in vec4 aWorld1;\n";
+		vs += "layout(location=10) in vec4 aWorld2;\nlayout(location=11) in vec4 aWorld3;\n";
+	} else {
+		vs += "uniform mat4 uWorld;\n";
+	}
 	// GeneralsX @build Android port GLES experiment 08/30/2026 view/proj as a
 	// uniform block (see kViewProjUBOBinding's comment) instead of two plain
 	// uniforms -- block member names (uView/uProj) are referenced exactly
@@ -887,6 +939,8 @@ WebGLPipeline::ProgramInfo *WebGLPipeline::getProgram(WebGLDevice *dev, unsigned
 		vs += "uniform vec4 uLightDiffuse[4];\nuniform vec4 uLightAmbient[4];\nuniform vec4 uLightAtten[4];\n"; // atten: range, a0, a1, a2
 	}
 	vs += "void main() {\n";
+	if (instanced)
+		vs += "  mat4 uWorld = mat4(aWorld0, aWorld1, aWorld2, aWorld3);\n";
 	if (l.xyzrhw) {
 		vs += "  vec4 vpos = vec4(0.0);\n";
 		vs += "  float nx = ((aPos.x - uViewportPos.x - 0.5) / uViewportPos.z) * 2.0 - 1.0;\n";
@@ -1121,6 +1175,7 @@ WebGLPipeline::ProgramInfo *WebGLPipeline::getProgram(WebGLDevice *dev, unsigned
 	info->stageXform[0] = st[0].xform;
 	info->stageXform[1] = st[1].xform;
 	info->stagesUsed = stagesUsed;
+	info->instanced = instanced;
 
 	if (m_programCount < kMaxPrograms) {
 		m_programs[m_programCount].key = key;
@@ -1894,6 +1949,18 @@ void WebGLPipeline::uploadTexture(WebGLTexture *tex)
 	        tex->m_levels[0]->m_width, tex->m_levels[0]->m_height, (int)tex->m_format, levels);
 }
 
+// The filter/wrap state a texture on this stage is sampled with, as one comparable value.
+static uint32_t SamplerKeyFor(WebGLDevice *dev, unsigned stage)
+{
+	const DWORD minf = dev->getStageState(stage, D3DTSS_MINFILTER);
+	const DWORD magf = dev->getStageState(stage, D3DTSS_MAGFILTER);
+	const DWORD mipf = dev->getStageState(stage, D3DTSS_MIPFILTER);
+	const DWORD au = dev->getStageState(stage, D3DTSS_ADDRESSU);
+	const DWORD av = dev->getStageState(stage, D3DTSS_ADDRESSV);
+	return (uint32_t)((minf & 7) | ((magf & 7) << 3) | ((mipf & 7) << 6) |
+	                  ((au & 7) << 9) | ((av & 7) << 12));
+}
+
 void WebGLPipeline::applySamplerState(WebGLDevice *dev, unsigned stage, WebGLTexture *tex)
 {
 	const DWORD minf = dev->getStageState(stage, D3DTSS_MINFILTER);
@@ -1901,8 +1968,7 @@ void WebGLPipeline::applySamplerState(WebGLDevice *dev, unsigned stage, WebGLTex
 	const DWORD mipf = dev->getStageState(stage, D3DTSS_MIPFILTER);
 	const DWORD au = dev->getStageState(stage, D3DTSS_ADDRESSU);
 	const DWORD av = dev->getStageState(stage, D3DTSS_ADDRESSV);
-	const uint32_t key = (uint32_t)((minf & 7) | ((magf & 7) << 3) | ((mipf & 7) << 6) |
-	                                ((au & 7) << 9) | ((av & 7) << 12));
+	const uint32_t key = SamplerKeyFor(dev, stage);
 	if (tex->m_gl.samplerKey == key) return;
 	tex->m_gl.samplerKey = key;
 
@@ -1934,6 +2000,7 @@ void WebGLPipeline::applySamplerState(WebGLDevice *dev, unsigned stage, WebGLTex
 
 void WebGLPipeline::invalidateTextureBinding(GLuint name)
 {
+	flushBatch(); // draw batching: held draws go first
 	if (name == 0) return; // 0 already means "no texture" to the cache, never a real object
 	for (int s = 0; s < 2; s++) {
 		if (m_lastBoundTex[s] == name) m_lastBoundTex[s] = ~0u;
@@ -1968,10 +2035,14 @@ void WebGLPipeline::bindTextures(WebGLDevice *dev, ProgramInfo *prog)
 // Fixed state + uniforms
 // ---------------------------------------------------------------------------
 
-void WebGLPipeline::applyFixedState(WebGLDevice *dev)
+// GeneralsX @perf Android port 13/12/2026 Key builders, shared by the apply*() functions and
+// by draw batching's "would this draw change any GL state" check (see "Draw batching"), so the
+// two can never disagree about what counts as the same state.
+void WebGLPipeline::buildFixedStateKey(WebGLDevice *dev, FixedStateKey *out)
 {
 	const D3DVIEWPORT8 &vpKey = dev->getViewport();
-	FixedStateKey key{};
+	FixedStateKey &key = *out;
+	memset(&key, 0, sizeof(key)); // memcmp-compared: no stray bytes
 	key.zEnable = dev->getRenderState(D3DRS_ZENABLE);
 	key.zWrite = dev->getRenderState(D3DRS_ZWRITEENABLE);
 	key.zFunc = dev->getRenderState(D3DRS_ZFUNC);
@@ -1995,6 +2066,12 @@ void WebGLPipeline::applyFixedState(WebGLDevice *dev)
 	key.vpH = vpKey.Height;
 	key.vpMinZ = vpKey.MinZ;
 	key.vpMaxZ = vpKey.MaxZ;
+}
+
+void WebGLPipeline::applyFixedState(WebGLDevice *dev)
+{
+	FixedStateKey key;
+	buildFixedStateKey(dev, &key);
 
 	if (m_haveFixedStateKey && key == m_lastFixedStateKey) {
 		m_perfStateCacheHits++;
@@ -2132,6 +2209,73 @@ void WebGLPipeline::applyFixedState(WebGLDevice *dev)
 
 }
 
+void WebGLPipeline::buildViewProjKey(WebGLDevice *dev, ViewProjKey *out)
+{
+	ViewProjKey &key = *out;
+	memset(&key, 0, sizeof(key)); // memcmp-compared: no stray bytes
+	memcpy(key.view, &dev->getTransform(D3DTS_VIEW), sizeof(key.view));
+	memcpy(key.proj, &dev->getTransform(D3DTS_PROJECTION), sizeof(key.proj));
+}
+
+void WebGLPipeline::buildTexMatKey(WebGLDevice *dev, TexMatKey *out)
+{
+	TexMatKey &key = *out;
+	memset(&key, 0, sizeof(key)); // memcmp-compared: no stray bytes
+	memcpy(key.texMat0, &dev->getTransform(D3DTS_TEXTURE0), sizeof(key.texMat0));
+	memcpy(key.texMat1, &dev->getTransform((D3DTRANSFORMSTATETYPE)(D3DTS_TEXTURE0 + 1)), sizeof(key.texMat1));
+}
+
+void WebGLPipeline::buildMiscKey(WebGLDevice *dev, MiscUniformKey *out) const
+{
+	const D3DVIEWPORT8 &vp = dev->getViewport();
+	MiscUniformKey &key = *out;
+	memset(&key, 0, sizeof(key)); // memcmp-compared: no stray bytes
+	key.vpX = (float)vp.X; key.vpY = (float)vp.Y; key.vpW = (float)vp.Width; key.vpH = (float)vp.Height;
+	key.yFlip = m_yFlip;
+	argbToFloats(dev->getRenderState(D3DRS_TEXTUREFACTOR), key.tFactor);
+	key.alphaRef = (float)(dev->getRenderState(D3DRS_ALPHAREF) & 0xFF) / 255.0f;
+	argbToFloats(dev->getRenderState(D3DRS_FOGCOLOR), key.fogColor);
+	key.fogStart = dwordToFloat(dev->getRenderState(D3DRS_FOGSTART));
+	key.fogEnd = dwordToFloat(dev->getRenderState(D3DRS_FOGEND));
+}
+
+void WebGLPipeline::buildMaterialKey(WebGLDevice *dev, MaterialKey *out)
+{
+	const D3DMATERIAL8 &m = dev->getMaterial();
+	MaterialKey &key = *out;
+	memset(&key, 0, sizeof(key)); // memcmp-compared: no stray bytes
+	memcpy(key.diffuse, &m.Diffuse, sizeof(key.diffuse));
+	memcpy(key.ambient, &m.Ambient, sizeof(key.ambient));
+	memcpy(key.emissive, &m.Emissive, sizeof(key.emissive));
+}
+
+void WebGLPipeline::buildLightingKey(WebGLDevice *dev, LightingKey *out)
+{
+	LightingKey &key = *out;
+	memset(&key, 0, sizeof(key)); // memcmp-compared: no stray bytes
+	argbToFloats(dev->getRenderState(D3DRS_AMBIENT), key.globalAmbient);
+	int n = 0;
+	for (unsigned i = 0; i < WebGLDevice::kMaxLights && n < 4; i++) {
+		if (!dev->isLightEnabled(i)) continue;
+		const D3DLIGHT8 &L = dev->getLight(i);
+		key.types[n] = (L.Type == D3DLIGHT_POINT) ? 1 : 0;
+		key.dirs[n * 3 + 0] = L.Direction.x;
+		key.dirs[n * 3 + 1] = L.Direction.y;
+		key.dirs[n * 3 + 2] = L.Direction.z;
+		key.poss[n * 3 + 0] = L.Position.x;
+		key.poss[n * 3 + 1] = L.Position.y;
+		key.poss[n * 3 + 2] = L.Position.z;
+		memcpy(&key.diff[n * 4], &L.Diffuse, 16);
+		memcpy(&key.amb[n * 4], &L.Ambient, 16);
+		key.att[n * 4 + 0] = L.Range;
+		key.att[n * 4 + 1] = L.Attenuation0 > 0 ? L.Attenuation0 : 1.0f;
+		key.att[n * 4 + 2] = L.Attenuation1;
+		key.att[n * 4 + 3] = L.Attenuation2;
+		n++;
+	}
+	key.numLights = n;
+}
+
 void WebGLPipeline::applyUniforms(WebGLDevice *dev, ProgramInfo *prog, unsigned fvf)
 {
 	if (prog->prog != m_lastProgram) {
@@ -2174,9 +2318,8 @@ void WebGLPipeline::applyUniforms(WebGLDevice *dev, ProgramInfo *prog, unsigned 
 	// issue. Real re-upload (glBufferSubData) only happens when the value
 	// actually differs from what's already on the GPU.
 	{
-		ViewProjKey key{};
-		memcpy(key.view, &dev->getTransform(D3DTS_VIEW), sizeof(key.view));
-		memcpy(key.proj, &dev->getTransform(D3DTS_PROJECTION), sizeof(key.proj));
+		ViewProjKey key;
+		buildViewProjKey(dev, &key);
 		if (m_haveViewProjKey && key == m_lastViewProjKey) {
 			m_perfUniformCacheHits++;
 			m_perfUniformViewProjHits++;
@@ -2191,9 +2334,8 @@ void WebGLPipeline::applyUniforms(WebGLDevice *dev, ProgramInfo *prog, unsigned 
 	}
 
 	if (prog->uTexMat0 >= 0 || prog->uTexMat1 >= 0) {
-		TexMatKey key{};
-		memcpy(key.texMat0, &dev->getTransform(D3DTS_TEXTURE0), sizeof(key.texMat0));
-		memcpy(key.texMat1, &dev->getTransform((D3DTRANSFORMSTATETYPE)(D3DTS_TEXTURE0 + 1)), sizeof(key.texMat1));
+		TexMatKey key;
+		buildTexMatKey(dev, &key);
 		if (m_haveTexMatKey && key == m_lastTexMatKey) {
 			m_perfUniformCacheHits++;
 			m_perfUniformTexMatHits++;
@@ -2209,15 +2351,8 @@ void WebGLPipeline::applyUniforms(WebGLDevice *dev, ProgramInfo *prog, unsigned 
 
 	if (prog->uViewportPos >= 0 || prog->uYFlip >= 0 || prog->uTFactor >= 0 ||
 	    prog->uAlphaRef >= 0 || prog->uFogColor >= 0) {
-		const D3DVIEWPORT8 &vp = dev->getViewport();
-		MiscUniformKey key{};
-		key.vpX = (float)vp.X; key.vpY = (float)vp.Y; key.vpW = (float)vp.Width; key.vpH = (float)vp.Height;
-		key.yFlip = m_yFlip;
-		argbToFloats(dev->getRenderState(D3DRS_TEXTUREFACTOR), key.tFactor);
-		key.alphaRef = (float)(dev->getRenderState(D3DRS_ALPHAREF) & 0xFF) / 255.0f;
-		argbToFloats(dev->getRenderState(D3DRS_FOGCOLOR), key.fogColor);
-		key.fogStart = dwordToFloat(dev->getRenderState(D3DRS_FOGSTART));
-		key.fogEnd = dwordToFloat(dev->getRenderState(D3DRS_FOGEND));
+		MiscUniformKey key;
+		buildMiscKey(dev, &key);
 
 		if (m_haveMiscKey && key == m_lastMiscKey) {
 			m_perfUniformCacheHits++;
@@ -2242,11 +2377,8 @@ void WebGLPipeline::applyUniforms(WebGLDevice *dev, ProgramInfo *prog, unsigned 
 	// material sources are all vertex colors has NO uMat* uniforms but still
 	// needs its lights). Never gate the light upload on a material location.
 	if (prog->uMatDiffuse >= 0 || prog->uMatAmbient >= 0 || prog->uMatEmissive >= 0) {
-		const D3DMATERIAL8 &m = dev->getMaterial();
-		MaterialKey key{};
-		memcpy(key.diffuse, &m.Diffuse, sizeof(key.diffuse));
-		memcpy(key.ambient, &m.Ambient, sizeof(key.ambient));
-		memcpy(key.emissive, &m.Emissive, sizeof(key.emissive));
+		MaterialKey key;
+		buildMaterialKey(dev, &key);
 		if (m_haveMaterialKey && key == m_lastMaterialKey) {
 			m_perfUniformCacheHits++;
 			m_perfUniformMaterialHits++;
@@ -2261,28 +2393,8 @@ void WebGLPipeline::applyUniforms(WebGLDevice *dev, ProgramInfo *prog, unsigned 
 		}
 	}
 	if (prog->uGlobalAmbient >= 0 || prog->uNumLights >= 0) {
-		LightingKey key{};
-		argbToFloats(dev->getRenderState(D3DRS_AMBIENT), key.globalAmbient);
-		int n = 0;
-		for (unsigned i = 0; i < WebGLDevice::kMaxLights && n < 4; i++) {
-			if (!dev->isLightEnabled(i)) continue;
-			const D3DLIGHT8 &L = dev->getLight(i);
-			key.types[n] = (L.Type == D3DLIGHT_POINT) ? 1 : 0;
-			key.dirs[n * 3 + 0] = L.Direction.x;
-			key.dirs[n * 3 + 1] = L.Direction.y;
-			key.dirs[n * 3 + 2] = L.Direction.z;
-			key.poss[n * 3 + 0] = L.Position.x;
-			key.poss[n * 3 + 1] = L.Position.y;
-			key.poss[n * 3 + 2] = L.Position.z;
-			memcpy(&key.diff[n * 4], &L.Diffuse, 16);
-			memcpy(&key.amb[n * 4], &L.Ambient, 16);
-			key.att[n * 4 + 0] = L.Range;
-			key.att[n * 4 + 1] = L.Attenuation0 > 0 ? L.Attenuation0 : 1.0f;
-			key.att[n * 4 + 2] = L.Attenuation1;
-			key.att[n * 4 + 3] = L.Attenuation2;
-			n++;
-		}
-		key.numLights = n;
+		LightingKey key;
+		buildLightingKey(dev, &key);
 
 		if (m_haveLightingKey && key == m_lastLightingKey) {
 			m_perfUniformCacheHits++;
@@ -2540,6 +2652,317 @@ extern "C" int d3d8gles_SetDrawCategory(int category)
 	return prev;
 }
 
+// ---------------------------------------------------------------------------
+// GeneralsX @perf Android port 13/12/2026 Draw batching.
+//
+// W3D draws a texture category's meshes back to back: same shader, same textures, same
+// material and lights, a new world matrix for each. On GLES every one of those is its own
+// glDrawElements plus a uWorld upload; in a large battle that is thousands of driver calls a
+// frame, and on ANGLE each costs more than on a native driver.
+//
+// Rule: a draw may join the open batch only if it would change NO GL state at all except the
+// world matrix -- the same program, fixed state, view/projection, texture matrices, viewport/
+// fog/alpha-ref/texture-factor, material, lights, bound textures and sampler state. The test
+// uses the very key builders the apply*() functions use, so it cannot disagree with them.
+// Anything else -- or any draw from a user-pointer buffer, any pretransformed (2D) draw, any
+// non-indexed draw -- closes the batch and takes the existing path unchanged.
+//
+// Flush: identical geometry (buffer, base vertex, index range) becomes one
+// glDrawElementsInstanced with the world matrices in a per-instance attribute stream; runs too
+// short to pay for that are replayed as the original glDrawElements calls.
+//   Level 1 only merges *consecutive* identical draws: exact submission order, so blending,
+//     depth ties and stencil behave exactly as before.
+//     Verified pixel-identical to the unbatched renderer (scripts/qa/batching/run.sh).
+//   Level 2 also groups identical geometry within a run that is opaque and depth-written
+//     (no blending, Z test LESS/LESSEQUAL with Z write, no stencil). Fewer GL calls, but NOT
+//     pixel-exact: where two units of the same material interpenetrate, fragments of equal
+//     depth resolve by draw order, and regrouping changes that order. The harness measures it
+//     at a handful of isolated pixels per frame along such intersections. Experimental.
+//   Transparent, additive, stencil and depth-read-only runs (particles, decals, shadow volumes,
+//     water) are only ever merged consecutively, never reordered.
+//
+// No stalls: matrices go into a 1 MB ring written with GL_MAP_UNSYNCHRONIZED_BIT into regions
+// the GPU has never been given; a wrap orphans the buffer, so the driver never waits.
+// Held draws are issued before anything that could change what they read: every other
+// pipeline entry point flushes, a dirty buffer flushes before its upload, a texture needing
+// an upload closes the batch, and d3d8gles.cpp flushes before deleting GL objects.
+//
+// Off by default until measured on devices. gx_batching.txt (or GX_BATCHING=1) turns on
+// level 1, gx_batching_regroup.txt (or GX_BATCHING=2) level 2. Counters go into the
+// "[d3d8gles] perf-batch" line every two seconds.
+// ---------------------------------------------------------------------------
+
+#include "gles_dispatch.h"
+#include <unistd.h>
+
+static int BatchLevelFromEnvironment()
+{
+	const char *env = getenv("GX_BATCHING");
+	if (env != nullptr && env[0] >= '0' && env[0] <= '2' && env[1] == '\0')
+		return env[0] - '0';
+	FILE *f = fopen("gx_batching_regroup.txt", "r");
+	if (f != nullptr) {
+		fclose(f);
+		return 2;
+	}
+	f = fopen("gx_batching.txt", "r");
+	if (f != nullptr) {
+		fclose(f);
+		return 1;
+	}
+	return 0;
+}
+
+uint32_t WebGLPipeline::batchGeomIndex(const BatchGeom &g)
+{
+	for (size_t i = m_batchGeoms.size(); i-- > 0;) {
+		if (m_batchGeoms[i] == g)
+			return (uint32_t)i;
+	}
+	m_batchGeoms.push_back(g);
+	return (uint32_t)(m_batchGeoms.size() - 1);
+}
+
+bool WebGLPipeline::batchCanContinue(WebGLDevice *dev, ProgramInfo *prog, int *why)
+{
+	if (prog != m_batchProg) { *why = kBreakProgram; return false; }
+	if (m_batchItems.size() >= kMaxBatchItems) { *why = kBreakFull; return false; }
+
+	FixedStateKey fk;
+	buildFixedStateKey(dev, &fk);
+	if (!m_haveFixedStateKey || !(fk == m_lastFixedStateKey)) { *why = kBreakFixedState; return false; }
+
+	ViewProjKey vp;
+	buildViewProjKey(dev, &vp);
+	if (!m_haveViewProjKey || !(vp == m_lastViewProjKey)) { *why = kBreakViewProj; return false; }
+
+	if (prog->uTexMat0 >= 0 || prog->uTexMat1 >= 0) {
+		TexMatKey k;
+		buildTexMatKey(dev, &k);
+		if (!m_haveTexMatKey || !(k == m_lastTexMatKey)) { *why = kBreakTexMat; return false; }
+	}
+	if (prog->uViewportPos >= 0 || prog->uYFlip >= 0 || prog->uTFactor >= 0 ||
+	    prog->uAlphaRef >= 0 || prog->uFogColor >= 0) {
+		MiscUniformKey k;
+		buildMiscKey(dev, &k);
+		if (!m_haveMiscKey || !(k == m_lastMiscKey)) { *why = kBreakMisc; return false; }
+	}
+	if (prog->uMatDiffuse >= 0 || prog->uMatAmbient >= 0 || prog->uMatEmissive >= 0) {
+		MaterialKey k;
+		buildMaterialKey(dev, &k);
+		if (!m_haveMaterialKey || !(k == m_lastMaterialKey)) { *why = kBreakMaterial; return false; }
+	}
+	if (prog->uGlobalAmbient >= 0 || prog->uNumLights >= 0) {
+		LightingKey k;
+		buildLightingKey(dev, &k);
+		if (!m_haveLightingKey || !(k == m_lastLightingKey)) { *why = kBreakLighting; return false; }
+	}
+	for (unsigned st = 0; st < 2; st++) {
+		WebGLTexture *tex = dev->getTexture2D(st);
+		const GLuint want = tex ? tex->m_gl.name : 0;
+		if (tex != nullptr && (tex->m_gl.dirty || want == 0 ||
+		    (tex->m_gl.etcJob && tex->m_gl.etcJob->state.load(std::memory_order_acquire) != 0))) {
+			*why = kBreakTexture; // bindTextures() would upload: not the same GL state
+			return false;
+		}
+		if (want != m_lastBoundTex[st]) { *why = kBreakTexture; return false; }
+		if (tex != nullptr && tex->m_gl.samplerKey != SamplerKeyFor(dev, st)) { *why = kBreakSampler; return false; }
+	}
+	return true;
+}
+
+void WebGLPipeline::drawBatchRun(const BatchGeom &g, const BatchItem *const *items, size_t n, bool *instBound)
+{
+	FVFLayout l;
+	parseFVF(g.fvf, &l);
+	bindVertexLayout(l, g.vbo, g.ibo, g.fvf, g.stride, g.base);
+	const unsigned isize = (g.itype == GL_UNSIGNED_INT) ? 4 : 2;
+	const void *indices = (const void *)(intptr_t)(g.startIndex * isize);
+
+	ProgramInfo *inst = m_batchInstProg;
+	if (n >= kMinInstances && inst != nullptr && inst->prog != 0 && m_instanceVBO != 0) {
+		const size_t bytes = n * sizeof(items[0]->world);
+		bindArrayBuffer(m_instanceVBO);
+		if (m_instanceOffset + bytes > kInstanceRingBytes) {
+			// Orphan: fresh storage, the old one is released when the GPU is done with it.
+			glBufferData(GL_ARRAY_BUFFER, (GLsizeiptr)kInstanceRingBytes, nullptr, GL_STREAM_DRAW);
+			m_instanceOffset = 0;
+		}
+		uint8_t *dst = (uint8_t *)glMapBufferRange(GL_ARRAY_BUFFER, (GLintptr)m_instanceOffset, (GLsizeiptr)bytes,
+			GL_MAP_WRITE_BIT | GL_MAP_INVALIDATE_RANGE_BIT | GL_MAP_UNSYNCHRONIZED_BIT);
+		if (dst != nullptr) {
+			for (size_t i = 0; i < n; i++)
+				memcpy(dst + i * sizeof(items[i]->world), items[i]->world, sizeof(items[i]->world));
+			const bool intact = glUnmapBuffer(GL_ARRAY_BUFFER) == GL_TRUE;
+			if (intact) {
+				if (!*instBound) {
+					glUseProgram(inst->prog);
+					*instBound = true;
+					// The batch's uniform values, exactly as applyUniforms() left them in the
+					// plain program (the caches hold what was uploaded there).
+					if (m_haveTexMatKey) {
+						if (inst->uTexMat0 >= 0) glUniformMatrix4fv(inst->uTexMat0, 1, GL_FALSE, m_lastTexMatKey.texMat0);
+						if (inst->uTexMat1 >= 0) glUniformMatrix4fv(inst->uTexMat1, 1, GL_FALSE, m_lastTexMatKey.texMat1);
+					}
+					if (m_haveMiscKey) {
+						const MiscUniformKey &k = m_lastMiscKey;
+						if (inst->uViewportPos >= 0) glUniform4f(inst->uViewportPos, k.vpX, k.vpY, k.vpW, k.vpH);
+						if (inst->uYFlip >= 0) glUniform1f(inst->uYFlip, k.yFlip);
+						if (inst->uTFactor >= 0) glUniform4fv(inst->uTFactor, 1, k.tFactor);
+						if (inst->uAlphaRef >= 0) glUniform1f(inst->uAlphaRef, k.alphaRef);
+						if (inst->uFogColor >= 0) {
+							glUniform4fv(inst->uFogColor, 1, k.fogColor);
+							glUniform2f(inst->uFogParams, k.fogStart, k.fogEnd);
+						}
+					}
+					if (m_haveMaterialKey) {
+						const MaterialKey &k = m_lastMaterialKey;
+						if (inst->uMatDiffuse >= 0) glUniform4fv(inst->uMatDiffuse, 1, k.diffuse);
+						if (inst->uMatAmbient >= 0) glUniform4fv(inst->uMatAmbient, 1, k.ambient);
+						if (inst->uMatEmissive >= 0) glUniform4fv(inst->uMatEmissive, 1, k.emissive);
+					}
+					if (m_haveLightingKey) {
+						const LightingKey &k = m_lastLightingKey;
+						if (inst->uGlobalAmbient >= 0) glUniform4fv(inst->uGlobalAmbient, 1, k.globalAmbient);
+						if (inst->uNumLights >= 0) {
+							glUniform1i(inst->uNumLights, k.numLights);
+							glUniform1iv(inst->uLightType, 4, k.types);
+							glUniform3fv(inst->uLightDir, 4, k.dirs);
+							glUniform3fv(inst->uLightPos, 4, k.poss);
+							glUniform4fv(inst->uLightDiffuse, 4, k.diff);
+							glUniform4fv(inst->uLightAmbient, 4, k.amb);
+							glUniform4fv(inst->uLightAtten, 4, k.att);
+						}
+					}
+					if (inst->uTex0 >= 0) glUniform1i(inst->uTex0, 0);
+					if (inst->uTex1 >= 0) glUniform1i(inst->uTex1, 1);
+				}
+				for (GLuint c = 0; c < 4; c++) {
+					glEnableVertexAttribArray(8 + c);
+					glVertexAttribPointer(8 + c, 4, GL_FLOAT, GL_FALSE, 64,
+						(const void *)(intptr_t)(m_instanceOffset + c * 16));
+					glVertexAttribDivisor(8 + c, 1);
+				}
+				glDrawElementsInstanced(g.mode, (GLsizei)g.count, g.itype, indices, (GLsizei)n);
+				for (GLuint c = 0; c < 4; c++)
+					glDisableVertexAttribArray(8 + c);
+				m_instanceOffset += bytes;
+				m_perfInstancedCalls++;
+				m_perfInstances += (int)n;
+				m_perfDrawsThisFrame++;
+				return;
+			}
+			// Contents lost (rare, e.g. a surface reset): this range is spoilt, draw unbatched.
+			m_instanceOffset += bytes;
+		}
+	}
+
+	// The existing per-draw path: uWorld, then glDrawElements, once per held draw.
+	if (*instBound) {
+		glUseProgram(m_batchProg->prog);
+		*instBound = false;
+	}
+	for (size_t i = 0; i < n; i++) {
+		glUniformMatrix4fv(m_batchProg->uWorld, 1, GL_FALSE, items[i]->world);
+		glDrawElements(g.mode, (GLsizei)g.count, g.itype, indices);
+		m_perfDrawsThisFrame++;
+	}
+}
+
+void WebGLPipeline::flushBatch()
+{
+	if (!m_batchOpen)
+		return;
+	m_batchOpen = false;
+	const size_t n = m_batchItems.size();
+	if (n == 0)
+		return;
+
+	// Order: submission order, or -- in a regroupable run -- grouped by geometry in order of
+	// first appearance (geometry indices are assigned in that order), stable within a group.
+	static std::vector<const BatchItem *> order;
+	order.clear();
+	order.reserve(n);
+	if (m_batchRegroup && m_batchGeoms.size() > 1) {
+		static std::vector<uint32_t> start;
+		start.assign(m_batchGeoms.size() + 1, 0);
+		for (const BatchItem &it : m_batchItems)
+			start[it.geom + 1]++;
+		for (size_t gi = 1; gi < start.size(); gi++)
+			start[gi] += start[gi - 1];
+		order.resize(n);
+		for (const BatchItem &it : m_batchItems)
+			order[start[it.geom]++] = &it;
+	} else {
+		for (const BatchItem &it : m_batchItems)
+			order.push_back(&it);
+	}
+
+	bool instBound = false;
+	for (size_t i = 0; i < n;) {
+		size_t j = i + 1;
+		while (j < n && order[j]->geom == order[i]->geom)
+			j++;
+		drawBatchRun(m_batchGeoms[order[i]->geom], &order[i], j - i, &instBound);
+		i = j;
+	}
+	// Leave the plain program bound: every cache (program, uniforms) then describes the GL
+	// state exactly as it did before the batch.
+	if (instBound)
+		glUseProgram(m_batchProg->prog);
+
+	m_batchItems.clear();
+	m_batchGeoms.clear();
+}
+
+void WebGLPipeline::beginGpuTimer()
+{
+	if (!m_hasTimerQuery || m_timerQueryActive || m_timerQueriesInFlight >= 4)
+		return;
+	glBeginQuery(0x88BF /*GL_TIME_ELAPSED_EXT*/, m_timerQueries[m_timerQueryHead]);
+	m_timerQueryActive = true;
+}
+
+void WebGLPipeline::endGpuTimerAndCollect()
+{
+	if (!m_hasTimerQuery)
+		return;
+	if (m_timerQueryActive) {
+		glEndQuery(0x88BF);
+		m_timerQueryActive = false;
+		m_timerQueryHead = (m_timerQueryHead + 1) & 3;
+		m_timerQueriesInFlight++;
+	}
+	// Read back only results the GPU already has: never wait for one.
+	GLint disjoint = 0;
+	glGetIntegerv(0x8FBB /*GL_GPU_DISJOINT_EXT*/, &disjoint);
+	while (m_timerQueriesInFlight > 0) {
+		const GLuint q = m_timerQueries[(m_timerQueryHead - m_timerQueriesInFlight + 4) & 3];
+		GLuint available = 0;
+		glGetQueryObjectuiv(q, GL_QUERY_RESULT_AVAILABLE, &available);
+		if (!available)
+			break;
+		GLuint ns = 0;
+		glGetQueryObjectuiv(q, GL_QUERY_RESULT, &ns);
+		m_timerQueriesInFlight--;
+		if (!disjoint) {
+			m_perfGpuMsAccum += ns / 1.0e6;
+			m_perfGpuSamples++;
+		}
+	}
+}
+
+static double ResidentMegabytes()
+{
+	FILE *f = fopen("/proc/self/statm", "r");
+	if (f == nullptr)
+		return 0.0;
+	unsigned long size = 0, resident = 0;
+	const int got = fscanf(f, "%lu %lu", &size, &resident);
+	fclose(f);
+	return got == 2 ? (double)resident * (double)sysconf(_SC_PAGESIZE) / 1048576.0 : 0.0;
+}
+
 void WebGLPipeline::drawCommon(WebGLDevice *dev, unsigned primType, unsigned primCount,
                                GLuint vbo, unsigned stride, unsigned fvf,
                                GLuint ibo, unsigned indexFormat,
@@ -2555,14 +2978,80 @@ void WebGLPipeline::drawCommon(WebGLDevice *dev, unsigned primType, unsigned pri
 	ProgramInfo *prog = getProgram(dev, fvf);
 	if (!prog || !prog->prog) return;
 
+	const GLenum mode = primModeGL(primType);
+	const unsigned count = primVertexCount(primType, primCount);
+
+	// GeneralsX @perf Android port 13/12/2026 Draw batching (see "Draw batching" above).
+	// Counted here, per draw the engine asks for, so the category split keeps its meaning
+	// whether or not the draw ends up batched.
+	m_perfLogicalDraws++;
+	s_gxDrawsByCategory[s_gxDrawCategory]++;
+	const bool batchable = m_batchLevel > 0 && indexFormat != 0 && vbo != m_upVBO && ibo != m_upIBO &&
+	                       prog->uWorld >= 0 && !l.xyzrhw;
+	BatchGeom geom;
+	if (batchable) {
+		memset(&geom, 0, sizeof(geom));
+		geom.vbo = vbo;
+		geom.ibo = ibo;
+		geom.fvf = fvf;
+		geom.stride = stride;
+		geom.base = baseVertexBytes;
+		geom.mode = mode;
+		geom.count = count;
+		geom.itype = (indexFormat == D3DFMT_INDEX32) ? GL_UNSIGNED_INT : GL_UNSIGNED_SHORT;
+		geom.startIndex = startIndex;
+	}
+	if (m_batchOpen) {
+		int why = kBreakNotEligible;
+		if (batchable && batchCanContinue(dev, prog, &why)) {
+			BatchItem item;
+			item.geom = batchGeomIndex(geom);
+			memcpy(item.world, &dev->getTransform(D3DTS_WORLD), sizeof(item.world));
+			m_batchItems.push_back(item);
+			m_perfBatchedItems++;
+			// The device state is the batch's state right now (that is what was just
+			// checked), so this is the moment to find or build the instanced variant.
+			if (m_batchInstProg == nullptr && !prog->instanced) {
+				if (prog->instVariantTried) {
+					m_batchInstProg = prog->instVariant;
+				} else {
+					prog->instVariantTried = true;
+					// Never let variants crowd the plain programs out of the program cache
+					// (an uncached program is rebuilt every draw): keep a quarter of it free.
+					if (m_programCount < kMaxPrograms - kMaxPrograms / 4)
+						prog->instVariant = getProgram(dev, fvf, true);
+					m_batchInstProg = prog->instVariant;
+				}
+			}
+			return;
+		}
+		m_perfBatchBreaks[why]++;
+		flushBatch();
+	}
+
 	applyFixedState(dev);
 	applyUniforms(dev, prog, fvf);
 	bindTextures(dev, prog);
 
-	bindVertexLayout(l, vbo, ibo, fvf, stride, baseVertexBytes);
+	if (batchable) {
+		// Open a batch with this draw: its state is applied, its draw call is held.
+		m_batchOpen = true;
+		m_batchProg = prog;
+		m_batchInstProg = prog->instVariantTried ? prog->instVariant : nullptr;
+		m_batchItems.clear();
+		m_batchGeoms.clear();
+		const FixedStateKey &fk = m_lastFixedStateKey;
+		m_batchRegroup = m_batchLevel >= 2 && fk.alphaBlend == 0 && fk.zEnable != 0 && fk.zWrite != 0 &&
+		                 (fk.zFunc == D3DCMP_LESS || fk.zFunc == D3DCMP_LESSEQUAL) && fk.stencilEnable == 0;
+		BatchItem item;
+		item.geom = batchGeomIndex(geom);
+		memcpy(item.world, &dev->getTransform(D3DTS_WORLD), sizeof(item.world));
+		m_batchItems.push_back(item);
+		m_perfBatchedItems++;
+		return;
+	}
 
-	const GLenum mode = primModeGL(primType);
-	const unsigned count = primVertexCount(primType, primCount);
+	bindVertexLayout(l, vbo, ibo, fvf, stride, baseVertexBytes);
 
 	if (indexFormat != 0) {
 		const GLenum itype = (indexFormat == D3DFMT_INDEX32) ? GL_UNSIGNED_INT : GL_UNSIGNED_SHORT;
@@ -2580,12 +3069,12 @@ void WebGLPipeline::drawCommon(WebGLDevice *dev, unsigned primType, unsigned pri
 	// fault has to live. Read from the device-side state, one line per category
 	// per window, so it costs nothing.
 	m_perfDrawsThisFrame++;
-	s_gxDrawsByCategory[s_gxDrawCategory]++;
 }
 
 // Buffer objects (device-side shadow -> GL) helpers.
 void WebGLPipeline::invalidateBufferBinding(GLuint name)
 {
+	flushBatch(); // draw batching: held draws go first
 	if (name == 0) return; // 0 already means "no buffer" to the cache, never a real object
 	if (m_lastArrayBuffer == name) m_lastArrayBuffer = ~0u;
 	evictVAOsForBuffer(name);
@@ -2770,6 +3259,9 @@ void WebGLPipeline::drawIndexed(WebGLDevice *dev, unsigned primType, unsigned /*
 	WebGLIndexBuffer *ib = dev->getIndices();
 	if (!vb || !ib) return;
 
+	// Draw batching: a held draw may read this buffer; new contents must not reach it first.
+	if (m_batchOpen && (vb->m_gl.dirty || ib->m_gl.dirty))
+		flushBatch();
 	ensureVBUploaded(vb);
 	ensureIBUploaded(ib);
 
@@ -2782,6 +3274,7 @@ void WebGLPipeline::drawIndexed(WebGLDevice *dev, unsigned primType, unsigned /*
 
 void WebGLPipeline::draw(WebGLDevice *dev, unsigned primType, unsigned startVertex, unsigned primCount)
 {
+	flushBatch(); // draw batching: held draws go first
 	if (!m_ctxReady) return;
 	WebGLVertexBuffer *vb = dev->getStream0();
 	if (!vb) return;
@@ -2797,6 +3290,7 @@ void WebGLPipeline::draw(WebGLDevice *dev, unsigned primType, unsigned startVert
 void WebGLPipeline::drawUP(WebGLDevice *dev, unsigned primType, unsigned primCount,
                            const void *vertexData, unsigned stride)
 {
+	flushBatch(); // draw batching: held draws go first
 	if (!m_ctxReady || !vertexData) return;
 	const unsigned fvf = dev->getFVF();
 	FVFLayout l;
@@ -2814,6 +3308,7 @@ void WebGLPipeline::drawIndexedUP(WebGLDevice *dev, unsigned primType, unsigned 
                                   const void *indexData, unsigned indexFormat,
                                   const void *vertexData, unsigned stride)
 {
+	flushBatch(); // draw batching: held draws go first
 	if (!m_ctxReady || !vertexData || !indexData) return;
 	const unsigned fvf = dev->getFVF();
 	FVFLayout l;
@@ -2836,6 +3331,7 @@ void WebGLPipeline::drawIndexedUP(WebGLDevice *dev, unsigned primType, unsigned 
 
 void WebGLPipeline::clear(WebGLDevice *dev, unsigned flags, uint32_t argb, float z, unsigned stencil)
 {
+	flushBatch(); // draw batching: held draws go first
 	if (!m_ctxReady) return;
 
 
@@ -2902,6 +3398,7 @@ void WebGLPipeline::clear(WebGLDevice *dev, unsigned flags, uint32_t argb, float
 
 void WebGLPipeline::setRenderTarget(WebGLDevice * /*dev*/, WebGLTexture *tex)
 {
+	flushBatch(); // draw batching: held draws go first
 	if (!m_ctxReady) return;
 
 	if (tex == nullptr) {
@@ -3005,6 +3502,7 @@ void WebGLPipeline::setRenderTarget(WebGLDevice * /*dev*/, WebGLTexture *tex)
 // which is why the symptom looked aircraft-specific.
 void WebGLPipeline::readbackRenderTarget(WebGLTexture *tex)
 {
+	flushBatch(); // draw batching: held draws go first
 	if (!m_ctxReady || tex == nullptr || tex->m_gl.fbo == 0 || tex->m_levels.empty()) return;
 
 	WebGLSurface *s = tex->m_levels[0];
@@ -3049,6 +3547,7 @@ void WebGLPipeline::readbackRenderTarget(WebGLTexture *tex)
 
 void WebGLPipeline::debugSampleRenderTarget(WebGLTexture *tex, const char *tag)
 {
+	flushBatch(); // draw batching: held draws go first
 	static int s_samplesLeft = 4;
 	if (s_samplesLeft <= 0) return;
 	if (!m_ctxReady || tex == nullptr || tex->m_gl.fbo == 0 || tex->m_levels.empty()) return;
@@ -3095,6 +3594,7 @@ void WebGLPipeline::debugSampleRenderTarget(WebGLTexture *tex, const char *tag)
 
 void WebGLPipeline::present()
 {
+	flushBatch(); // draw batching: held draws go first
 	if (!m_ctxReady) return;
 	m_frame++;
 
@@ -3215,6 +3715,35 @@ void WebGLPipeline::present()
 					m_fbWidth, m_fbHeight, m_curRTWidth, m_curRTHeight,
 					(unsigned)m_curFBO, m_yFlip);
 			}
+			// GeneralsX @perf Android port 13/12/2026 Before/after numbers for draw batching:
+			// draws the engine asked for vs. GL draw calls actually issued, how much was held and
+			// instanced, what closed batches, GPU time per frame (timer queries, when the driver
+			// has them) and resident memory.
+			{
+				const float f = m_perfFrameCount > 0 ? (float)m_perfFrameCount : 1.0f;
+				const char *names[kBreakCount] = { "program", "fixed", "viewproj", "texmat", "misc",
+					"material", "lighting", "texture", "sampler", "full", "ineligible", "other" };
+				char breaks[256];
+				int pos = 0;
+				breaks[0] = '\0';
+				for (int b = 0; b < kBreakCount && pos < (int)sizeof(breaks) - 32; b++) {
+					if (m_perfBatchBreaks[b] > 0)
+						pos += snprintf(breaks + pos, sizeof(breaks) - pos, " %s=%.1f", names[b], m_perfBatchBreaks[b] / f);
+				}
+				fprintf(stderr, "[d3d8gles] perf-batch: level=%d logical=%.1f gl-draws=%.1f per frame, held=%.1f%%, "
+					"instanced calls=%.1f (avg %.1f instances), gpu=%s%.2fms, rss=%.0fMB, breaks/frame:%s\n",
+					m_batchLevel, m_perfLogicalDraws / f, drawsPerFrame,
+					m_perfLogicalDraws > 0 ? 100.0f * m_perfBatchedItems / m_perfLogicalDraws : 0.0f,
+					m_perfInstancedCalls / f,
+					m_perfInstancedCalls > 0 ? (float)m_perfInstances / m_perfInstancedCalls : 0.0f,
+					m_hasTimerQuery ? "" : "n/a ",
+					m_perfGpuSamples > 0 ? m_perfGpuMsAccum / m_perfGpuSamples : 0.0,
+					ResidentMegabytes(), breaks[0] ? breaks : " none");
+				m_perfLogicalDraws = m_perfBatchedItems = m_perfInstancedCalls = m_perfInstances = 0;
+				for (int b = 0; b < kBreakCount; b++) m_perfBatchBreaks[b] = 0;
+				m_perfGpuMsAccum = 0.0;
+				m_perfGpuSamples = 0;
+			}
 			DumpLiveTextureShapes();
 			m_perfLogLastMs = nowMs;
 			m_perfFrameCount = 0;
@@ -3245,7 +3774,9 @@ void WebGLPipeline::present()
 	// needed an explicit swap (the canvas presents implicitly when the game
 	// pthread yields back to its rAF loop tick). Android/EGL has no such
 	// implicit hook, so this call is new, not adapted from upstream.
+	endGpuTimerAndCollect();
 	if (m_window) {
 		SDL_GL_SwapWindow(m_window);
 	}
+	beginGpuTimer();
 }

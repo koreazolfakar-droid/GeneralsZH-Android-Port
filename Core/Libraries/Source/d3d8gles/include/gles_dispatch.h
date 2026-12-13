@@ -19,3 +19,8 @@
 // back to linking against system GLESv3 in that case.
 bool d3d8gles_LoadGLESDispatch(const char *libName);
 
+
+// True when the loaded implementation exports glDrawElementsInstanced and
+// glVertexAttribDivisor (core GLES 3.0, resolved as optional). Draw batching
+// is only offered when this holds.
+bool d3d8gles_HasInstancing();
