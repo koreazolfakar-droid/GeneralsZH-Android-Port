@@ -39,7 +39,9 @@ def main():
     sampler_declaration = sampler_declaration.replace('WebGLPipeline::', '') + ';'
     code = r'''
 #include <array>
+#include <atomic>
 #include <cassert>
+#include <memory>
 #include <cstdio>
 #include <cstring>
 #include <vector>
@@ -72,7 +74,9 @@ static void glActiveTexture(unsigned stage){++activeCalls;gxrt::post([stage]{act
 static void glBindTexture(unsigned target,unsigned tex){assert(target==GL_TEXTURE_2D);++bindCalls;gxrt::post([tex]{bound[active]=tex;});}
 static void glTexParameteri(unsigned target,unsigned pname,int value){assert(target==GL_TEXTURE_2D);++paramCalls;gxrt::post([pname,value]{assert(bound[active]!=0);textures[bound[active]].params[pname]=value;});}
 static void glUniform1i(int location,int value){++uniformCalls;gxrt::post([location,value]{assert(program>0);uniforms[program][location]=value;});}
-struct GLTextureState {GLuint name=0;bool dirty=true;uint32_t samplerKey=~0u;};
+struct Etc2Job {std::atomic<int> state{0};};
+static std::atomic<bool> s_etc2Broken{false};
+struct GLTextureState {GLuint name=0;bool dirty=true;uint32_t samplerKey=~0u;std::shared_ptr<Etc2Job> etcJob;bool etc2Live=false;};
 struct WebGLTexture {GLTextureState m_gl;std::vector<unsigned> m_levels{0};unsigned content=0;};
 struct WebGLDevice {
  std::array<WebGLTexture*,2> tex{};
@@ -86,6 +90,7 @@ class WebGLPipeline {public:
  void bindTextures(WebGLDevice*,ProgramInfo*);
  SAMPLER_DECLARATION
  void invalidateTextureBinding(GLuint);
+ void flushBatch(){} // draw batching: nothing is ever held in this fixture
  void uploadTexture(WebGLTexture*t){
   glBindTexture(GL_TEXTURE_2D,t->m_gl.name);
   const unsigned name=t->m_gl.name,content=t->content;
@@ -95,6 +100,11 @@ class WebGLPipeline {public:
 };
 '''.replace('SAMPLER_DECLARATION', sampler_declaration)
     code += extract(pipeline, 'struct WebGLPipeline::ProgramInfo') + ';\n'
+    # Helpers the extracted functions call (absent from older revisions).
+    for signature in ('static inline bool Etc2NeedsReupload(', 'static inline bool TextureNeedsUpload(',
+                      'static uint32_t SamplerKeyFor('):
+        if signature in pipeline:
+            code += extract(pipeline, signature) + '\n'
     for signature in ('void WebGLPipeline::applySamplerState(', 'void WebGLPipeline::invalidateTextureBinding(',
                       'void WebGLPipeline::bindTextures('):
         code += extract(pipeline, signature) + '\n'

@@ -39,6 +39,7 @@
 #endif
 #include <cstdint>
 #include <cstring>
+#include <memory>
 #include <string>
 #include <unordered_map>
 #include <vector>
@@ -72,6 +73,12 @@ struct GLTextureState {
 	// an attachment actually changed, not on every render-target switch.
 	GLuint fboDepthGen = 0;
 	GLenum fboStatus = 0;
+	// GeneralsX @perf Android port 13/12/2026 Background DXT -> ETC2 transcode for this
+	// texture, if one is running (see "ETC2 transcoding" in gles_pipeline.cpp). Holds the
+	// result until the next bind swaps it in for the interim RGBA8 upload.
+	std::shared_ptr<struct Etc2Job> etcJob;
+	uint32_t dirtyUploads = 0;  // uploads caused by new contents; a texture rewritten often stays RGBA8
+	bool etc2Live = false;      // the GL object currently holds ETC2 levels
 };
 
 // GeneralsX @performance Android port 29/09/2026 Persistently mapped storage for a dynamic VB/IB
@@ -238,9 +245,9 @@ private:
 	                GLuint vbo, unsigned stride, unsigned fvf,
 	                GLuint ibo, unsigned indexFormat,
 	                unsigned startIndex, int baseVertexBytes, unsigned vertexCount,
-	                int baseVertexIndex = 0);
+	                int baseVertexIndex = 0, bool batchSafe = false);
 
-	ProgramInfo *getProgram(WebGLDevice *dev, unsigned fvf);
+	ProgramInfo *getProgram(WebGLDevice *dev, unsigned fvf, bool instanced = false);
 public:
 	// GeneralsX @feature Android port 01/10/2026 Virtual backbuffer for rendering below the window's
 	// resolution, stretched to the window at present() with SGSR or bilinear (see
@@ -522,6 +529,19 @@ private:
 	};
 	bool m_haveLightingKey = false;
 	LightingKey m_lastLightingKey{};
+
+	// GeneralsX @perf Android port 13/12/2026 Key builders and uniform uploads shared by
+	// applyFixedState()/applyUniforms() and draw batching (gles_pipeline.cpp, "Draw batching").
+	void buildFixedStateKey(WebGLDevice *dev, FixedStateKey *out);
+	void buildViewProjKey(WebGLDevice *dev, ViewProjKey *out) const;
+	void buildTexMatKey(WebGLDevice *dev, TexMatKey *out) const;
+	void buildMiscKey(WebGLDevice *dev, MiscUniformKey *out);
+	void buildMaterialKey(WebGLDevice *dev, MaterialKey *out) const;
+	void buildLightingKey(WebGLDevice *dev, LightingKey *out) const;
+	static void uploadTexMat(const ProgramInfo *prog, const TexMatKey &key);
+	static void uploadMisc(const ProgramInfo *prog, const MiscUniformKey &key);
+	static void uploadMaterial(const ProgramInfo *prog, const MaterialKey &key);
+	static void uploadLighting(const ProgramInfo *prog, const LightingKey &key);
 	// One combined hit/miss counter across all four sub-blocks above, logged
 	// by present() the same way m_perfStateCacheHits/Misses is -- a per-block
 	// breakdown would be more precise but four more numbers in an
@@ -577,6 +597,7 @@ private:
 	bool m_ctxReady = false;
 	bool m_needsFullClear = false;
 	bool m_hasS3TC = false;
+	bool m_hasETC2 = false;     // GL_COMPRESSED_RGB8_ETC2 and _RGBA8_ETC2_EAC listed by the driver
 	int m_fbWidth = 0;
 	int m_fbHeight = 0;
 	SDL_Window *m_window = nullptr;
@@ -636,6 +657,7 @@ private:
 		// GL calls and the swap on a render thread (gles_thread.h), overlapping the driver's work
 		// with the engine building the next frame.
 		bool thread = true;
+		bool batching = true;     // draw batching may run (it is still off unless asked for)
 	};
 	OptimizationSwitches m_opt;
 	void loadOptimizationSwitches();
@@ -654,6 +676,60 @@ private:
 	typedef void (GL_APIENTRY *PFN_StencilOpSeparate)(GLenum face, GLenum sfail, GLenum dpfail, GLenum dppass);
 public:
 	PFN_StencilOpSeparate m_glStencilOpSeparate = nullptr;
+private:
+	// GeneralsX @perf Android port 13/12/2026 Draw batching (gles_pipeline.cpp, "Draw batching").
+	struct BatchGeom {
+		GLuint vbo, ibo;
+		unsigned fvf, stride;
+		int base;            // vertex offset baked into the attribute pointers, in bytes
+		GLenum mode;
+		unsigned count;
+		GLenum itype;
+		unsigned startIndex;
+		bool operator==(const BatchGeom &o) const { return memcmp(this, &o, sizeof(BatchGeom)) == 0; }
+	};
+	struct BatchItem {
+		uint32_t geom;       // index into m_batchGeoms
+		float world[16];     // D3DTS_WORLD as the draw saw it
+	};
+	enum BatchBreak {
+		kBreakProgram, kBreakFixedState, kBreakViewport, kBreakViewProj, kBreakTexMat, kBreakMisc,
+		kBreakMaterial, kBreakLighting, kBreakTexture, kBreakSampler, kBreakFull, kBreakNotEligible,
+		kBreakCount
+	};
+	static const size_t kInstanceRingBytes = 1u << 20;
+	static const size_t kMaxBatchItems = 512;
+	static const size_t kMinInstances = 3;
+	int m_batchLevel = 0;            // 0 off, 1 consecutive only, 2 also regroup opaque runs
+	bool m_batchOpen = false;
+	bool m_batchRegroup = false;
+	ProgramInfo *m_batchProg = nullptr;
+	ProgramInfo *m_batchInstProg = nullptr;
+	std::vector<BatchItem> m_batchItems;
+	std::vector<BatchGeom> m_batchGeoms;
+	std::vector<const BatchItem *> m_batchOrder;
+	std::vector<uint32_t> m_batchGroupStart;
+	std::vector<float> m_instanceScratch;
+	GLuint m_instanceVBO = 0;
+	size_t m_instanceOffset = 0;
+	typedef void (GL_APIENTRY *PFN_DrawElementsInstanced)(GLenum mode, GLsizei count, GLenum type,
+		const void *indices, GLsizei instancecount);
+	typedef void (GL_APIENTRY *PFN_VertexAttribDivisor)(GLuint index, GLuint divisor);
+	PFN_DrawElementsInstanced m_glDrawElementsInstanced = nullptr;
+	PFN_VertexAttribDivisor m_glVertexAttribDivisor = nullptr;
+	int m_perfLogicalDraws = 0;
+	int m_perfBatchedItems = 0;
+	int m_perfInstancedCalls = 0;
+	int m_perfInstances = 0;
+	int m_perfBatchBreaks[kBreakCount] = {};
+	uint32_t batchGeomIndex(const BatchGeom &g);
+	bool batchCanContinue(WebGLDevice *dev, ProgramInfo *prog, int *why);
+	void bindInstancedProgram(ProgramInfo *inst);
+	void drawBatchRun(const BatchGeom &g, const BatchItem *const *items, size_t n, bool *instBound);
+public:
+	// Issues every held draw. Called before anything that could change what they read.
+	void flushBatch();
+	int batchLevel() const { return m_batchLevel; }
 private:
 	bool m_persistentOK = false;
 	// GeneralsX @performance Android port 29/09/2026 Index stream for dynamic index buffers: each

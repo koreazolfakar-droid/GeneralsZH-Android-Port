@@ -481,6 +481,10 @@ public:
 		// happen on the GL thread with a context current, which holds here
 		// since resource release always happens from the game/render
 		// thread in this port.
+		// GeneralsX @perf Android port 13/12/2026 Draw batching: held draws may still sample
+		// this texture or render into its framebuffer; issue them before the objects go.
+		if (m_gl.fbo || m_gl.name)
+			WebGLPipeline::get()->flushBatch();
 		if (m_gl.fbo) {
 			glDeleteFramebuffers(1, &m_gl.fbo);
 			m_gl.fbo = 0;

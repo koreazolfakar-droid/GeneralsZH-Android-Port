@@ -182,6 +182,7 @@ public:
 	Bool isLogicLODPinned() const;	///< lockstep game or replay: logic reads the VeryHigh tier, not the frame-rate one.
 	inline ParticlePriorityType getMinDynamicParticlePriority();		///<priority at which particles will still render at current FPS.
 	inline ParticlePriorityType	getMinDynamicParticleSkipPriority();	///<priority at which particles will never be skipped at any FPS.
+	void refreshParticleLOD();	///< re-derive the particle half of the dynamic LOD (frame-rate tier, capped by the battle load governor).
 	Int getRecommendedTextureReduction();	///<return the optimal texture reduction for the system.
 	Int getLevelTextureReduction(StaticGameLODLevel level);	///<return texture reduction specified in INI for this game detail.
 	LODPresetInfo *newLODPreset(StaticGameLODLevel index);
