@@ -10,14 +10,14 @@
   "engine": {
     "files": {
       "libmain.so": {
-        "sha256": "b76e6597dffac6f63ebdebf27f100466367057260f2e9ff7ec7413d519ae2af5",
+        "sha256": "b6f3f7c7d943fc02f64b159d8448d2dedf109603f8cd5eb158901a1102f18f49",
         "size": 42418720,
-        "url": "https://raw.githubusercontent.com/koreazolfakar-droid/GeneralsZH-Android-Port/updates/engine/3709/libmain.so.gz"
+        "url": "https://raw.githubusercontent.com/koreazolfakar-droid/GeneralsZH-Android-Port/updates/engine/3714/libmain.so.gz"
       },
       "libmain60.so": {
-        "sha256": "30b77646d97862f7cccf42e53525dfef06850a36996370b338ed1ba0845b4ec7",
+        "sha256": "e577f52599cf4d903998139cdce65197cd34832c8f69bdb71ae47e6adc2cdade",
         "size": 42423008,
-        "url": "https://raw.githubusercontent.com/koreazolfakar-droid/GeneralsZH-Android-Port/updates/engine/3709/libmain60.so.gz"
+        "url": "https://raw.githubusercontent.com/koreazolfakar-droid/GeneralsZH-Android-Port/updates/engine/3714/libmain60.so.gz"
       }
     },
     "requires_libs": {
@@ -28,8 +28,8 @@
       "libVkLayer_khronos_validation.so": "1b8e4bc4701c6f7448bf6028aed4a787fb04e2e2aa8c2ad47265101ccffacc68",
       "libadrenotools.so": "aca61d1edcd0092080ef3eeabaee47125a36d47d5a26f8ceb318e2cf75151371",
       "libc++_shared.so": "f9992c4ba6b7c5a716e3a202fceb1ce029d6a2b0605838ac6b3219f489dd7970",
-      "libdxvk_d3d8.so": "386dfa0a56941e553bf657a80b08d2813c2e997aacfea81612b7c00b10232da4",
-      "libdxvk_d3d9.so": "ddf6a8ccf234df16384cc2921231ea43b075be4577641610a8c1782436e9429e",
+      "libdxvk_d3d8.so": "1e3bae8ccb7578dcfd7b4f80c2c3c915b77475a96b5720c66a93a9578184cb6f",
+      "libdxvk_d3d9.so": "814734a3ac9eed0e71c4293478592eece810ca937339b7e9e9ae9c82ffd9b071",
       "libfile_redirect_hook.so": "9b58a3daa3458d7bd81f5440cf8a4d206b26ae814931ce17ad6f06ff0f109bd1",
       "libgamespy.so": "5a3a66d985f2caec095e5c37441142ca21897df6250d705491f837cb01d20e1a",
       "libgsl_alloc_hook.so": "6430c85a8efb3dc72c8947363b315547b316614089d6387585aff170d1f6bdd0",
@@ -37,11 +37,11 @@
       "libmain_hook.so": "21a208461e3f408d953bd7557bc7f0fc536d357827b7c06da71745d0f1835860",
       "libopenal.so": "3674bdca53dd3fe7bb1464e9ac73ba5445268e40b0d8513d595579c998d0ab2b"
     },
-    "seq": 3709,
-    "source_commit": "573732dc1d55ff1166aa03f761b88eed3824a64a"
+    "seq": 3714,
+    "source_commit": "9d1203255a71c8c10995035166c4eb306899b1ef"
   },
-  "note": "Engine 3709: battle load governor (when frames run late in big battles it lowers particles, heat effects and shadows step by step, presentation only, restored when load drops and while the options menu is open; no simulation change). Opt-in, off by default until measured on devices: ETC2 texture transcoding (gx_etc2.txt) and GLES draw batching/instancing (gx_batching.txt). Includes 3703. Host tests and AArch64 30/60Hz CI passed; device behaviour remains unverified. Engine-only OTA; no APK required; 3703 kept as rollback on the updates branch.",
+  "note": "Engine 3714 (3709 for the libraries of the 1.5.0 APK): battle load governor (when frames run late in big battles it lowers particles, heat effects and shadows step by step, presentation only, restored when load drops and while the options menu is open; no simulation change). Opt-in, off by default until measured on devices: ETC2 texture transcoding (gx_etc2.txt) and GLES draw batching/instancing (gx_batching.txt). Includes 3703 and 3709. Host tests and AArch64 30/60Hz CI passed; device behaviour remains unverified. Engine-only OTA; no APK required; 3703 and 3709 kept on the updates branch.",
   "published": "2026-12-13",
   "schema": 1,
-  "serial": 37
+  "serial": 38
 }
