@@ -43,6 +43,7 @@
 #include "GameLogic/GameLogic.h"
 #include "Common/Recorder.h"
 #include "GXTrace.h"
+#include "Common/BattleLoadGovernor.h"
 
 
 #define PROFILE_ERROR_LIMIT	0.94f	//fraction of profiled result needed to get a match.  Allows some room for error/fluctuation.
@@ -797,6 +798,32 @@ Bool GameLODManager::setDynamicLODLevel(DynamicGameLODLevel level)
 	return TRUE;
 }
 
+// GeneralsX @feature Android port 12/12/2026 The particle half of the dynamic LOD (skip mask,
+// priority floors) is client-only presentation, so the battle load governor may hold it below
+// the frame-rate tier when frames run late (BattleLoadGovernor.h). The logic half -- debris
+// skip and slow-death scale -- stays on the frame-rate tier alone, set in applyDynamicLODLevel().
+void GameLODManager::refreshParticleLOD()
+{
+	Int level = m_currentDynamicLOD;
+	if (level < DYNAMIC_GAME_LOD_LOW || level >= DYNAMIC_GAME_LOD_COUNT)
+		level = DYNAMIC_GAME_LOD_VERY_HIGH;
+	if (TheBattleLoadGovernor != nullptr)
+	{
+		const Int ceiling = TheBattleLoadGovernor->getParticleLODCeiling();
+		if (ceiling >= DYNAMIC_GAME_LOD_LOW && ceiling < level)
+			level = ceiling;
+	}
+
+	const DynamicGameLODInfo &info = m_dynamicGameLODInfo[level];
+	if (m_dynamicParticleSkipMask != (Int)info.m_dynamicParticleSkipMask)
+	{
+		m_numParticleGenerations=0;
+		m_dynamicParticleSkipMask=info.m_dynamicParticleSkipMask;
+	}
+	m_minDynamicParticlePriority=info.m_minDynamicParticlePriority;
+	m_minDynamicParticleSkipPriority=info.m_minDynamicParticleSkipPriority;
+}
+
 void GameLODManager::applyDynamicLODLevel(DynamicGameLODLevel level)
 {
 	m_numParticleGenerations=0;
@@ -809,6 +836,8 @@ void GameLODManager::applyDynamicLODLevel(DynamicGameLODLevel level)
 	m_minDynamicParticlePriority=m_dynamicGameLODInfo[level].m_minDynamicParticlePriority;
 	m_minDynamicParticleSkipPriority=m_dynamicGameLODInfo[level].m_minDynamicParticleSkipPriority;
 
+	refreshParticleLOD();
+
 	// GeneralsX @build Android port GLES experiment - see m_dynamicShadowsSuppressed's
 	// comment in GameLOD.h. Only the worst dynamic tier (findDynamicLODLevel()
 	// already means "average FPS is below even the LOW threshold") forces
@@ -817,7 +846,11 @@ void GameLODManager::applyDynamicLODLevel(DynamicGameLODLevel level)
 	// set (which may itself be FALSE already, e.g. shadows manually disabled
 	// in the options menu, or a static LOD level that never enabled them) so
 	// this never fights the player's own choice once FPS recovers.
-	const Bool wantShadowsOff = (level <= DYNAMIC_GAME_LOD_LOW);
+	// GeneralsX @feature Android port 12/12/2026 With the battle load governor on, it owns the
+	// shadow switches (it reacts per frame, not per one-second average, and steps volumes and
+	// decals separately); two systems saving and restoring the same flags would fight.
+	const Bool governorOwnsShadows = TheBattleLoadGovernor != nullptr && TheBattleLoadGovernor->isEnabled();
+	const Bool wantShadowsOff = !governorOwnsShadows && (level <= DYNAMIC_GAME_LOD_LOW);
 	if (wantShadowsOff && !m_dynamicShadowsSuppressed)
 	{
 		m_savedUseShadowVolumes = TheGlobalData->m_useShadowVolumes;
