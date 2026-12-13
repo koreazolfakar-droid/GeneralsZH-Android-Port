@@ -1830,7 +1830,8 @@ static bool DecodeDXTLevel(D3DFORMAT fmt, unsigned w, unsigned h,
 //      and uploads ETC2 directly, skipping even the software decode.
 // A DXT3/5 texture whose alpha is opaque everywhere becomes ETC2 RGB (4 bpp, not 8); a DXT1
 // texture with punch-through holes becomes ETC2+EAC so the holes stay exact.
-// Off switch: gx_no_etc2.txt in the game folder, or GX_ETC2=0.
+// Off by default until measured on devices: gx_etc2.txt in the game folder (or GX_ETC2=1) turns it
+// on; gx_no_etc2.txt (or GX_ETC2=0) forces it off.
 // ---------------------------------------------------------------------------
 
 
@@ -1870,18 +1871,30 @@ struct Etc2Job
 	std::atomic<int> state{0};    // 0 queued/running, 1 ready, 2 failed
 };
 
+// GeneralsX @perf Android port 13/12/2026 Opt-in until measured on devices: gx_etc2.txt in the
+// game folder or GX_ETC2=1 turns it on; gx_no_etc2.txt or GX_ETC2=0 keeps it off whatever else
+// says. Off, uploadTexture() takes exactly the pre-ETC2 path.
 static bool Etc2Enabled()
 {
 	static const bool enabled = [] {
+		auto exists = [](const char *name) {
+			FILE *f = fopen(name, "r");
+			if (f == nullptr)
+				return false;
+			fclose(f);
+			return true;
+		};
 		const char *env = getenv("GX_ETC2");
+		bool on;
 		if (env != nullptr && (strcmp(env, "0") == 0 || strcmp(env, "off") == 0))
-			return false;
-		FILE *marker = fopen("gx_no_etc2.txt", "r");
-		if (marker != nullptr) {
-			fclose(marker);
-			return false;
-		}
-		return true;
+			on = false;
+		else if (exists("gx_no_etc2.txt"))
+			on = false;
+		else
+			on = (env != nullptr && (strcmp(env, "1") == 0 || strcmp(env, "on") == 0)) || exists("gx_etc2.txt");
+		fprintf(stderr, "[d3d8gles] ETC2 transcoding: %s\n",
+			on ? "on" : "off (gx_etc2.txt or GX_ETC2=1 turns it on)");
+		return on;
 	}();
 	return enabled;
 }
