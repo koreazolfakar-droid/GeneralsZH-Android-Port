@@ -100,6 +100,7 @@ class WebGLPipeline {public:
  void targetRect(const D3DVIEWPORT8&,GLint*,GLint*,GLsizei*,GLsizei*)const;
  const D3DVIEWPORT8&effectiveViewport(WebGLDevice*);
  void clear(WebGLDevice*,unsigned,uint32_t,float,unsigned);
+ void flushBatch(){} // draw batching: nothing is ever held in this fixture
 };
 '''
     for signature in ('static void argbToFloats(', 'void WebGLPipeline::resize(',

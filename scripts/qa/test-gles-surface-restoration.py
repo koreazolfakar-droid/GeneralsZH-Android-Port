@@ -117,6 +117,7 @@ class WebGLPipeline {public:
  unsigned m_presentGsrProg=12,m_presentPlainProg=13;int m_presentGsrTex=1,m_presentPlainTex=2,m_presentGsrInfo=3;
  bool m_haveFixedStateKey=true,m_haveLastVAOKey=true,m_needsFullClear=false;D3DVIEWPORT8 m_vbFullVp{};
  unsigned m_lastProgram=7,m_lastArrayBuffer=8,m_lastBoundTex[2]={9,10};
+ void flushBatch(){} // draw batching: nothing is ever held in this fixture
  void resize(int,int);
  void setBackbufferSize(int,int);
  // The player's entry (gles_pipeline.cpp) only records the dynamic resolution's ceiling before
