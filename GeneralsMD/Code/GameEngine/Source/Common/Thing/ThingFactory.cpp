@@ -47,6 +47,9 @@
 #include "GameClient/GameClient.h"
 #include "GameClient/Drawable.h"
 #include "Common/INI.h"
+#include "GXTrace.h"
+#include <chrono>
+#include <cstdio>
 
 
 enum { TEMPLATE_HASH_SIZE = 12288 };
@@ -312,6 +315,12 @@ Object *ThingFactory::newObject( const ThingTemplate *tmplate, Team *team, Objec
 	if (tmplate == nullptr)
 		throw ERROR_BAD_ARG;
 
+	// Diagnostic only: keep object identity, RNG calls and creation ordering unchanged.
+	using GxClock = std::chrono::steady_clock;
+	const bool gxProfile = GXTrace::isPerfEnabled();
+	GxClock::time_point gxStart, gxConstructed, gxCallbacks, gxRegistered, gxInitialized;
+	if (gxProfile) gxStart = GxClock::now();
+
 	const std::vector<AsciiString>& asv = tmplate->getBuildVariations();
 	if (!asv.empty())
 	{
@@ -328,6 +337,7 @@ Object *ThingFactory::newObject( const ThingTemplate *tmplate, Team *team, Objec
 	//Added ability to pass in optional statusBits. This is needed to be set prior to
 	//the onCreate() calls... in the case of constructing.
 	Object *obj = TheGameLogic->friend_createObject( tmplate, statusBits, team );
+	if (gxProfile) gxConstructed = GxClock::now();
 
 	// run the create function for the thing
 	for (BehaviorModule** m = obj->getBehaviorModules(); *m; ++m)
@@ -343,9 +353,24 @@ Object *ThingFactory::newObject( const ThingTemplate *tmplate, Team *team, Objec
 	// all objects are part of the partition manager system, add it to that
 	// system now
 	//
+	if (gxProfile) gxCallbacks = GxClock::now();
 	ThePartitionManager->registerObject( obj );
+	if (gxProfile) gxRegistered = GxClock::now();
 
 	obj->initObject();
+	if (gxProfile)
+	{
+		gxInitialized = GxClock::now();
+		const auto ms = [](GxClock::duration duration) {
+			return std::chrono::duration<double, std::milli>(duration).count();
+		};
+		const double total = ms(gxInitialized - gxStart);
+		if (total >= 5.0)
+			std::fprintf(stderr, "[GX-PERF-OBJECT-CREATE] frame=%u id=%u template=%s wall=%.3fms constructAndDrawable=%.3f callbacks=%.3f partition=%.3f init=%.3f\n",
+				(unsigned)TheGameLogic->getFrame(), (unsigned)obj->getID(), tmplate->getName().str(), total,
+				ms(gxConstructed - gxStart), ms(gxCallbacks - gxConstructed),
+				ms(gxRegistered - gxCallbacks), ms(gxInitialized - gxRegistered));
+	}
 
 	return obj;
 
