@@ -820,10 +820,20 @@ Try improving the fit to vertical surfaces like cliffs.
 	diffuseLight = REAL_TO_INT(shadeB) | (REAL_TO_INT(shadeG) << 8) | (REAL_TO_INT(shadeR) << 16);
 	Real numFadedEdges=m_maxTankTrackEdges-m_maxTankTrackOpaqueEdges;
 
-	//check if there is anything to draw and fill vertex buffer
+	// GeneralsX @performance Android port 25/12/2026 Lock only the vertices written below. Locking
+	// the whole buffer made the GLES backend re-send every slot of every possible track each frame.
+	Int visibleEdges=0;
 	if (m_edgesToFlush >= 2)
 	{
-		DX8VertexBufferClass::WriteLockClass lockVtxBuffer(m_vertexBuffer);
+		for (mod=m_usedModules; mod; mod=mod->m_nextSystem)
+			if (mod->m_activeEdgeCount >= 2 && mod->Is_Really_Visible())
+				visibleEdges += mod->m_activeEdgeCount;
+	}
+
+	//check if there is anything to draw and fill vertex buffer
+	if (visibleEdges >= 2)
+	{
+		DX8VertexBufferClass::AppendLockClass lockVtxBuffer(m_vertexBuffer, 0, visibleEdges*2);
 		VertexFormatXYZDUV1 *verts = (VertexFormatXYZDUV1*)lockVtxBuffer.Get_Vertex_Array();
 		trackStartIndex=0;
 
@@ -885,7 +895,7 @@ Try improving the fit to vertical surfaces like cliffs.
 	}
 
 	//draw the filled vertex buffers
-	if (m_edgesToFlush >= 2)
+	if (visibleEdges >= 2)
 	{
 		ShaderClass::Invalidate();
 		DX8Wrapper::Set_Material(m_vertexMaterialClass);

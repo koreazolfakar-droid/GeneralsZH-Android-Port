@@ -22,6 +22,7 @@ struct Point{int x,y;};struct IRegion2D{Point lo,hi;};
 struct RefRenderObjListIterator{};
 struct WorldHeightMap {int x=100,y=200;int getDrawOrgX(){return x;}int getDrawOrgY(){return y;}};
 struct HeightMapRenderObjClass {
+ unsigned m_extraBlendRevision=0;static unsigned nextExtraBlendRevision(){static unsigned last=0;return ++last;}
  int m_x=9,m_y=7,m_originX=0,m_originY=0,calls=0;
  std::vector<int> touched;
  void doPartialUpdate(const IRegion2D&,WorldHeightMap*,RefRenderObjListIterator*);

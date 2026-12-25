@@ -114,7 +114,11 @@ static void gxRequestSurfaceFrameRate(SDL_Window *window)
 	if (nativeWindow == nullptr)
 		return;
 
-	const Int fps = TheFramePacer->getActualFramesPerSecondLimit();
+	// GeneralsX @tweak Android port 25/12/2026 Only a limit the player set picks the display mode. The
+	// LAN render cap (65) must not: Android could drop a 120 Hz screen to 60 Hz for it, and vsync at
+	// 60 leaves no spare frame to win back a lost network tick.
+	const Int fps = TheFramePacer->isActualFramesPerSecondLimitEnabled()
+		? TheFramePacer->getActualFramesPerSecondLimit() : (Int)RenderFpsPreset::UncappedFpsValue;
 	if (nativeWindow == s_lastWindow && fps == s_lastFps)
 		return;
 	s_lastWindow = nativeWindow;
