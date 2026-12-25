@@ -91,6 +91,8 @@
 
 #include "Common/UnitTimings.h" //Contains the DO_UNIT_TIMINGS define jba.
 #include "GXTrace.h"
+#include "GXExtraBlendCache.h"
+#include <algorithm>
 #if defined(__ANDROID__)
 #include "GXPreRenderStats.h"
 #include "GXTerrainUpdateStats.h"
@@ -195,6 +197,16 @@ static void gxWriteDiffuse(VERTEX_FORMAT *vertex,UnsignedInt value) { vertex->di
 // GeneralsX @feature Codex 14/10/2026 Nested CPU preparation/submission costs;
 // compare with GameClient main wall time, never add them again to frame totals.
 namespace {
+// gx_no_blend_cache.txt in the game folder recomputes the blend tiles every frame as before, to
+// compare on a device or to rule the cache out without another build.
+bool gxBlendCacheDisabled() {
+	FILE *marker = fopen("gx_no_blend_cache.txt", "r");
+	if (marker == nullptr) return false;
+	fclose(marker);
+	return true;
+}
+size_t gxBlendPasses=0,gxBlendVisible=0,gxBlendBuilt=0,gxBlendUncached=0;
+
 struct GxTerrainCpuScope {
 	bool enabled = GXTrace::isPerfEnabled();
 	int phase;
@@ -216,6 +228,9 @@ struct GxTerrainCpuScope {
 		fprintf(stderr, "[GX-PERF-TERRAIN-CPU] t=%.0fus seconds=%.3f lighting=%.3fms/%u-calls center=%.3fms/%u-calls submit=%.3fms/%u-calls (nested main-thread totals)\n",
 			std::chrono::duration<double,std::micro>(now.time_since_epoch()).count(), seconds,
 			us[0]/1000.0,calls[0],us[1]/1000.0,calls[1],us[2]/1000.0,calls[2]);
+		fprintf(stderr, "[GX-PERF-EXTRA-BLEND] t=%.0fus passes=%zu visible=%zu built=%zu uncachedPasses=%zu (interval totals)\n",
+			std::chrono::duration<double,std::micro>(now.time_since_epoch()).count(),gxBlendPasses,gxBlendVisible,gxBlendBuilt,gxBlendUncached);
+		gxBlendPasses=gxBlendVisible=gxBlendBuilt=gxBlendUncached=0;
 #if defined(__ANDROID__) && !defined(USE_NORMALS)
 		fprintf(stderr,"[GX-PERF-TERRAIN-DIRTY] t=%.0fus updates=%zu unchanged=%zu fallback=%zu colorChecks=%zu colorChanges=%zu lockVertices=%zu cacheKB=%.1f geomChecked=%zu geomSkipped=%zu geomLocks=%zu geomWritten=%zu (interval totals)\n",
 			std::chrono::duration<double,std::micro>(now.time_since_epoch()).count(),gxLightUpdates,gxLightUnchanged,gxLightFallback,gxLightChecked,gxLightChanged,gxLightLockVertices,
@@ -255,7 +270,6 @@ HeightMapRenderObjClass *TheHeightMap = nullptr;
 
 static ShaderClass detailOpaqueShader(SC_DETAIL_BLEND);
 
-#define DEFAULT_MAX_FRAME_EXTRABLEND_TILES		256	//default number of terrain tiles rendered per call (must fit in one VB)
 #define DEFAULT_MAX_MAP_EXTRABLEND_TILES		2048	//default size of array allocated to hold all map extra blend tiles.
 #define DEFAULT_MAX_BATCH_SHORELINE_TILES		512	//maximum number of terrain tiles rendered per call (must fit in one VB)
 #define DEFAULT_MAX_MAP_SHORELINE_TILES		4096	//default size of array allocated to hold all map shoreline tiles.
@@ -1214,6 +1228,7 @@ void HeightMapRenderObjClass::doPartialUpdate(const IRegion2D &partialRange, Wor
 		for (Int xRange=0; xRange<xRanges; ++xRange)
 			updateBlock(xLo[xRange], yLo[yRange], xHi[xRange], yHi[yRange], htMap, pLightsIterator);
 
+	m_extraBlendRevision = nextExtraBlendRevision();	//list entries and heights below may change
 	if (!m_extraBlendTilePositions)
 	{	//Need to allocate memory
 		m_extraBlendTilePositions = NEW Int[DEFAULT_MAX_MAP_EXTRABLEND_TILES];
@@ -1348,6 +1363,7 @@ m_extraBlendTilePositions(nullptr),
 m_numExtraBlendTiles(0),
 m_numVisibleExtraBlendTiles(0),
 m_extraBlendTilePositionsSize(0),
+m_extraBlendRevision(nextExtraBlendRevision()),
 m_vertexBufferTiles(nullptr),
 m_vertexBufferBackup(nullptr),
 m_originX(0),
@@ -1588,6 +1604,7 @@ Int HeightMapRenderObjClass::initHeightData(Int x, Int y, WorldHeightMap *pMap, 
 		data = pMap->getDataPtr();
 	}
 
+	m_extraBlendRevision = nextExtraBlendRevision();
 	if (updateExtraPassTiles)
 	{
 		m_numExtraBlendTiles = 0;
@@ -1927,6 +1944,7 @@ void HeightMapRenderObjClass::On_Frame_Update()
 void HeightMapRenderObjClass::staticLightingChanged()
 {
 	BaseHeightMapRenderObjClass::staticLightingChanged();
+	m_extraBlendRevision = nextExtraBlendRevision();	//also announces heights restored from a save
 }
 
 #define CENTER_LIMIT 2
@@ -2698,24 +2716,171 @@ void HeightMapRenderObjClass::renderTerrainPass(CameraClass *pCamera)
 blended together.  Used primarily for corner cases where 3 different textures meet.*/
 void HeightMapRenderObjClass::renderExtraBlendTiles()
 {
-	Int vertexCount = 0;
-	Int indexCount = 0;
-	Int xExtent = m_map->getXExtent();
-	Int border = m_map->getBorderSizeInline();
-	static Int maxBlendTiles = DEFAULT_MAX_FRAME_EXTRABLEND_TILES;
-
 	m_numVisibleExtraBlendTiles = 0;
 
 	if (!m_numExtraBlendTiles)
 		return;	//nothing to draw
 
-	if (maxBlendTiles > 10000)	//we can only fit about 10000 tiles into a single VB.
-		maxBlendTiles = 10000;
+	// GeneralsX @performance Android port 25/12/2026 Keep finished tiles instead of relighting all
+	// visible ones every frame. On a TEOD map with thousands of them, terrain cost grew from 1 ms to
+	// 4.6 ms of main thread per frame in step with the size of this buffer.
+	static GXExtraBlendCache<VertexFormatXYZNDUV2> cache;
+	static std::vector<Int> visibleTiles;
+	constexpr const size_t MAX_VISIBLE_TILES = 10000;	//we can only fit about 10000 tiles into a single VB.
 
-	DynamicVBAccessClass vb_access(BUFFER_TYPE_DYNAMIC_DX8,DX8_FVF_XYZNDUV2,maxBlendTiles*4);
-	DynamicIBAccessClass ib_access(BUFFER_TYPE_DYNAMIC_DX8,maxBlendTiles*6);
+	// WorldBuilder writes heights and blends directly, so it never reuses a tile.
+	static const Bool cacheDisabled = gxBlendCacheDisabled();
+	const Bool cacheable = !TheGlobalData->m_isWorldBuilder && !cacheDisabled;
+
+	// Everything getStaticDiffuse, doTheLight and getExtraAlphaUVData read besides the tile's position.
+	static GXExtraBlendCache<VertexFormatXYZNDUV2>::Key key;
+	key.clear();
+	key.add(m_map->getGeometryRevision());
+	key.add(m_extraBlendRevision);
+	key.add((Int)TheGlobalData->m_adjustCliffTextures);
+	key.add((Int)m_useDepthFade);
+	key.add(m_depthFade.X);
+	key.add(m_depthFade.Y);
+	key.add(m_depthFade.Z);
+	key.add(TheGlobalData->m_waterPositionZ);
+	key.add(TheGlobalData->m_terrainAmbient[0].red);
+	key.add(TheGlobalData->m_terrainAmbient[0].green);
+	key.add(TheGlobalData->m_terrainAmbient[0].blue);
+	key.add(TheGlobalData->m_numGlobalLights);
+	for (Int light=0; light<MAX_GLOBAL_LIGHTS; light++)
 	{
+		key.add(TheGlobalData->m_terrainDiffuse[light].red);
+		key.add(TheGlobalData->m_terrainDiffuse[light].green);
+		key.add(TheGlobalData->m_terrainDiffuse[light].blue);
+		key.add(TheGlobalData->m_terrainLightPos[light].x);
+		key.add(TheGlobalData->m_terrainLightPos[light].y);
+		key.add(TheGlobalData->m_terrainLightPos[light].z);
+	}
+	if (RTS3DScene *pMyScene = (RTS3DScene *)Scene)
+	{
+		// Lights placed on the map. They normally stand still, but are compared rather than trusted to.
+		RefRenderObjListIterator *it = pMyScene->createLightsIterator();
+		if (it)
+		{
+			for (it->First(); !it->Is_Done(); it->Next())
+			{
+				LightClass *pLight = (LightClass*)it->Peek_Obj();
+				const Vector3 position = pLight->Get_Position();
+				const Vector3 direction = pLight->Get_Transform().Get_Z_Vector();
+				Vector3 diffuse, ambient;
+				double midRange, range;
+				pLight->Get_Diffuse(&diffuse);
+				pLight->Get_Ambient(&ambient);
+				pLight->Get_Far_Attenuation_Range(midRange, range);
+				key.add((Int)pLight->Get_Type());
+				key.add(position.X);
+				key.add(position.Y);
+				key.add(position.Z);
+				key.add(direction.X);
+				key.add(direction.Y);
+				key.add(direction.Z);
+				key.add(diffuse.X);
+				key.add(diffuse.Y);
+				key.add(diffuse.Z);
+				key.add(ambient.X);
+				key.add(ambient.Y);
+				key.add(ambient.Z);
+				key.add((Real)midRange);
+				key.add((Real)range);
+			}
+			pMyScene->destroyLightsIterator(it);
+		}
+	}
+	key.add((Int)cacheable);	//leaving the uncached state must drop what it computed
+	cache.prepare(key, m_numExtraBlendTiles);
+	if (!cacheable)
+		cache.clear();
 
+	//Loop over visible terrain and extract all the tiles that need extra blend
+	const Int xExtent = m_map->getXExtent();
+	const Int border = m_map->getBorderSizeInline();
+	const UnsignedByte* data = m_map->getDataPtr();
+	const Int drawStartX=m_map->getDrawOrgX();
+	const Int drawStartY=m_map->getDrawOrgY();
+	const Int drawEdgeX=std::min(drawStartX+m_map->getDrawWidth()-1, m_map->getXExtent()-1);
+	const Int drawEdgeY=std::min(drawStartY+m_map->getDrawHeight()-1, m_map->getYExtent()-1);
+	size_t built = 0;
+
+	visibleTiles.clear();
+	for (Int j=0; j<m_numExtraBlendTiles && visibleTiles.size()<MAX_VISIBLE_TILES; j++)
+	{
+		const Int x = m_extraBlendTilePositions[j] & 0xffff;
+		const Int y = m_extraBlendTilePositions[j] >> 16;
+
+		if (x < drawStartX || x >= drawEdgeX || y < drawStartY || y >= drawEdgeY)
+			continue;
+
+		GXExtraBlendCache<VertexFormatXYZNDUV2>::Tile &tile = cache[j];
+		if (!tile.valid)
+		{
+			Real U[4],V[4];
+			UnsignedByte alpha[4];
+			Bool flipState = FALSE,cliffState = FALSE;
+
+			tile.present = m_map->getExtraAlphaUVData(x,y,U,V,alpha,&flipState,&cliffState);
+			if (tile.present)
+			{
+				const Int idx = x+y*xExtent;
+				const Real height[4] = {
+					data[idx]*MAP_HEIGHT_SCALE,
+					data[idx + 1]*MAP_HEIGHT_SCALE,
+					data[idx + 1 + xExtent]*MAP_HEIGHT_SCALE,
+					data[idx + xExtent]*MAP_HEIGHT_SCALE };
+				if (cliffState && abs(height[0]-height[2]) > abs(height[1]-height[3]))	//cliffs sometimes force a flip
+					flipState = TRUE;
+
+				static const Int cornerX[4] = { 0, 1, 1, 0 };
+				static const Int cornerY[4] = { 0, 0, 1, 1 };
+				for (Int corner=0; corner<4; corner++)
+				{
+					const Int vx = x+cornerX[corner];
+					const Int vy = y+cornerY[corner];
+					VertexFormatXYZNDUV2 &v = tile.vertices[corner];
+					v.x=(vx-border)*MAP_XY_FACTOR;
+					v.y=(vy-border)*MAP_XY_FACTOR;
+					v.z=height[corner];
+					v.nx=0;
+					v.ny=0;
+					v.nz=0;
+					v.diffuse=((UnsignedInt)alpha[corner]<<24)|(getStaticDiffuse(vx,vy) & 0x00ffffff);
+					v.u1=U[corner];
+					v.v1=V[corner];
+					v.u2=0;
+					v.v2=0;
+				}
+			}
+			tile.flip = flipState;
+			tile.valid = true;
+			++built;
+		}
+		if (tile.present)
+			visibleTiles.push_back(j);
+	}
+
+	if (GXTrace::isPerfEnabled())
+	{
+		++gxBlendPasses;
+		gxBlendVisible += visibleTiles.size();
+		gxBlendBuilt += built;
+		if (!cacheable) ++gxBlendUncached;
+	}
+
+	if (visibleTiles.empty())
+		return;
+
+	// Size the buffers by what is drawn: the old fixed size started at 256 tiles and grew by 16 a
+	// frame, so a map needing thousands showed unblended edges for its first seconds, and then
+	// locked and sent the largest size ever needed on every frame.
+	const Int vertexCount = (Int)visibleTiles.size()*4;
+	const Int indexCount = (Int)visibleTiles.size()*6;
+	DynamicVBAccessClass vb_access(BUFFER_TYPE_DYNAMIC_DX8,DX8_FVF_XYZNDUV2,vertexCount);
+	DynamicIBAccessClass ib_access(BUFFER_TYPE_DYNAMIC_DX8,indexCount);
+	{
 		DynamicVBAccessClass::WriteLockClass lock(&vb_access);
 		VertexFormatXYZNDUV2* vb= lock.Get_Formatted_Vertex_Array();
 		DynamicIBAccessClass::WriteLockClass lockib(&ib_access);
@@ -2723,126 +2888,23 @@ void HeightMapRenderObjClass::renderExtraBlendTiles()
 
 		if (!vb || !ib) return;
 
-		const UnsignedByte* data = m_map->getDataPtr();
-
-		//Loop over visible terrain and extract all the tiles that need extra blend
-		Int drawEdgeY=m_map->getDrawOrgY()+m_map->getDrawHeight()-1;
-		Int drawEdgeX=m_map->getDrawOrgX()+m_map->getDrawWidth()-1;
-		if (drawEdgeX > (m_map->getXExtent()-1))
-			drawEdgeX = m_map->getXExtent()-1;
-		if (drawEdgeY > (m_map->getYExtent()-1))
-			drawEdgeY = m_map->getYExtent()-1;
-		Int drawStartX=m_map->getDrawOrgX();
-		Int drawStartY=m_map->getDrawOrgY();
-
-		for (Int j=0; j<m_numExtraBlendTiles; j++)
+		static const UnsignedByte flippedOrder[6] = { 1, 3, 0, 1, 2, 3 };
+		static const UnsignedByte normalOrder[6] = { 0, 2, 3, 0, 1, 2 };
+		Int base = 0;
+		for (Int index : visibleTiles)
 		{
-			if (vertexCount >= (maxBlendTiles*4))
-				break;	//no room in vertex buffer
-
-			Real U[4],V[4];
-			UnsignedByte alpha[4];
-			Bool flipState,cliffState;
-			Int x = m_extraBlendTilePositions[j] & 0xffff;
-			Int y = m_extraBlendTilePositions[j] >> 16;
-
-			if (x >= drawStartX && x < drawEdgeX &&
-				y >= drawStartY && y < drawEdgeY &&
-				m_map->getExtraAlphaUVData(x,y,U,V,alpha,&flipState, &cliffState))
-			{	//this tile is inside visible region and has 3rd blend layer.
-
-				Int idx = x+y*xExtent;
-
-				Real p0=data[idx]*MAP_HEIGHT_SCALE;
-				Real p1=data[idx+1]*MAP_HEIGHT_SCALE;
-				Real p2=data[idx + 1 + xExtent]*MAP_HEIGHT_SCALE;
-				Real p3=data[idx + xExtent]*MAP_HEIGHT_SCALE;
-				if (cliffState && abs(p0-p2) > abs(p1-p3))	//cliffs sometimes force a flip
-					flipState = TRUE;
-
-				vb->x=(x-border)*MAP_XY_FACTOR;
-				vb->y=(y-border)*MAP_XY_FACTOR;
-				vb->z=p0;
-				vb->nx=0;
-				vb->ny=0;
-				vb->nz=0;
-				vb->diffuse=(alpha[0]<<24)|(getStaticDiffuse(x,y) & 0x00ffffff);
-				vb->u1=U[0];
-				vb->v1=V[0];
-				vb->u2=0;
-				vb->v2=0;
-				vb++;
-
-				vb->x=(x+1-border)*MAP_XY_FACTOR;
-				vb->y=(y-border)*MAP_XY_FACTOR;
-				vb->z=p1;
-				vb->nx=0;
-				vb->ny=0;
-				vb->nz=0;
-				vb->diffuse=(alpha[1]<<24)|(getStaticDiffuse(x+1,y) & 0x00ffffff);
-				vb->u1=U[1];
-				vb->v1=V[1];
-				vb->u2=0;
-				vb->v2=0;
-				vb++;
-
-				vb->x=(x+1-border)*MAP_XY_FACTOR;
-				vb->y=(y+1-border)*MAP_XY_FACTOR;
-				vb->z=p2;
-				vb->nx=0;
-				vb->ny=0;
-				vb->nz=0;
-				vb->diffuse=(alpha[2]<<24)|(getStaticDiffuse(x+1,y+1) & 0x00ffffff);
-				vb->u1=U[2];
-				vb->v1=V[2];
-				vb->u2=0;
-				vb->v2=0;
-				vb++;
-
-				vb->x=(x-border)*MAP_XY_FACTOR;
-				vb->y=(y+1-border)*MAP_XY_FACTOR;
-				vb->z=p3;
-				vb->nx=0;
-				vb->ny=0;
-				vb->nz=0;
-				vb->diffuse=(alpha[3]<<24)|(getStaticDiffuse(x,y+1) & 0x00ffffff);
-				vb->u1=U[3];
-				vb->v1=V[3];
-				vb->u2=0;
-				vb->v2=0;
-				vb++;
-
-				if (flipState)
-				{
-					ib[0]=1+vertexCount;
-					ib[1]=3+vertexCount;
-					ib[2]=0+vertexCount;
-					ib[3]=1+vertexCount;
-					ib[4]=2+vertexCount;
-					ib[5]=3+vertexCount;
-				}
-				else
-				{
-					ib[0]=0+vertexCount;
-					ib[1]=2+vertexCount;
-					ib[2]=3+vertexCount;
-					ib[3]=0+vertexCount;
-					ib[4]=1+vertexCount;
-					ib[5]=2+vertexCount;
-				}
-				ib += 6;
-				vertexCount +=4;
-				indexCount +=6;
-			}
+			const GXExtraBlendCache<VertexFormatXYZNDUV2>::Tile &tile = cache[index];
+			memcpy(vb, tile.vertices, sizeof(tile.vertices));
+			vb += 4;
+			const UnsignedByte *order = tile.flip ? flippedOrder : normalOrder;
+			for (Int k=0; k<6; k++)
+				*ib++ = (UnsignedShort)(base + order[k]);
+			base += 4;
 		}
 	}
 
 	if (vertexCount)
 	{
-		//Check if we couldn't fit all blend tiles into vertex buffer so we can enlarge it for next frame.
-		if (vertexCount == (maxBlendTiles*4))
-			maxBlendTiles += 16;	//enlarge by 16 to reduce trashing.
-
 		ShaderClass::Invalidate();	//invalidate to force shader to reset since we directly changed states
 		DX8Wrapper::Set_Index_Buffer(ib_access,0);
 		DX8Wrapper::Set_Vertex_Buffer(vb_access);

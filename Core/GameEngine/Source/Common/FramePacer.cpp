@@ -112,9 +112,23 @@ Bool FramePacer::isActualFramesPerSecondLimitEnabled() const
 	return allowFpsLimit;
 }
 
+// GeneralsX @performance Android port 25/12/2026 LAN games switch the limiter off
+// (LANAPI::OnGameStart), so a phone rendered as fast as it could and heated up for nothing. Network logic runs
+// at most one 60 Hz tick per rendered frame, so the cap sits above 60: the spare frames win back a
+// tick lost to a slow frame, which an exact 60 never could. Only the applied value changes. The
+// player's settings are untouched, so nothing has to be restored after the match.
+static Int getLanRenderFpsLimit()
+{
+#if defined(__ANDROID__)
+	if (TheNetwork != nullptr && TheGameLogic != nullptr && TheGameLogic->isInLanGame())
+		return 65;
+#endif
+	return RenderFpsPreset::UncappedFpsValue;
+}
+
 Int FramePacer::getActualFramesPerSecondLimit() const
 {
-	return isActualFramesPerSecondLimitEnabled() ? getFramesPerSecondLimit() : RenderFpsPreset::UncappedFpsValue;
+	return isActualFramesPerSecondLimitEnabled() ? getFramesPerSecondLimit() : getLanRenderFpsLimit();
 }
 
 Real FramePacer::getUpdateTime()  const

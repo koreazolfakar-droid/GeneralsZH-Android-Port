@@ -202,6 +202,9 @@ protected:
 	static TileData *m_alphaTiles[NUM_ALPHA_TILES];
 
 
+	UnsignedInt m_geometryRevision;
+	static UnsignedInt nextGeometryRevision() { static UnsignedInt s_last = 0; return ++s_last; }
+
 protected:
 	TileData *getSourceTile(UnsignedInt ndx) { if (ndx<NUM_SOURCE_TILES) return(m_sourceTiles[ndx]); return(nullptr); };
 	TileData *getEdgeTile(UnsignedInt ndx) { if (ndx<NUM_SOURCE_TILES) return(m_edgeTiles[ndx]); return(nullptr); };
@@ -329,8 +332,13 @@ public:  // Flat tile texture info.
 public:  // modify height value
 	void setRawHeight(Int xIndex, Int yIndex, UnsignedByte height) {
 		Int ndx = (yIndex*m_width)+xIndex;
-		if ((ndx>=0) && (ndx<m_dataSize) && m_data) m_data[ndx]=height;
+		if ((ndx>=0) && (ndx<m_dataSize) && m_data && m_data[ndx]!=height) {
+			m_data[ndx]=height;
+			m_geometryRevision = nextGeometryRevision();
+		}
 	};
+	/// Changes with any height or texture layout change. Unique across maps, so a reused address never matches.
+	UnsignedInt getGeometryRevision() const { return m_geometryRevision; }
 public: // Read tile utilities. jba [7/9/2003]
 	static Bool readTiles(InputStream *pStrm, TileData **tiles, Int numRows);
 	static Int countTiles(InputStream *pStrm, Bool *halfTile=nullptr);
